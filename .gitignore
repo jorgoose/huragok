@@ -1,4 +1,5 @@
 *.exe
 *.glb
+!examples/**/*.glb
 .huragok/
 huragok-out/

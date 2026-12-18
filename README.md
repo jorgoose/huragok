@@ -15,6 +15,14 @@ No modeling skills required. No manual steps. One command, one model per vendor 
 
 Named after the <a href="https://www.halopedia.org/Huragok">Huragok</a> (Engineers) from Halo — creatures that fabricate complex objects out of thin air.
 
+## The logo, in 3D
+
+<p align="center">
+  <img src=".github/huragok-3d.gif" alt="Turntable of the textured 3D model huragok made from its logo" width="400" />
+</p>
+
+That's the logo at the top of this page, run through `huragok create --from .github/huragok.png --providers tripo`. Tripo returned a textured 1.46M-face model in 1m34s for $0.30. [`examples/huragok-logo/huragok.glb`](examples/huragok-logo/huragok.glb) is that model decimated to 60k faces in Blender (3.5 MB); drag it into [glTF Viewer](https://gltf-viewer.donmccurdy.com/) to look around it.
+
 ## Status
 
 huragok has one command today: `huragok create "<prompt>" [--concept] [--providers <list>] [--out-dir <dir>] [--timeout <duration>]`, or `huragok create --from <image>` in place of the prompt. It sends the prompt to every selected vendor's text-to-3D API in parallel, or one image to every vendor's image-to-3D API, and writes `<out-dir>/<vendor>.glb` for each vendor that succeeds, plus `<out-dir>/run.json` with every vendor's status, time, reported cost and error. It ships with a [Claude Code skill file](skills/huragok.md) for that command.
