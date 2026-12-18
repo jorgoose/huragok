@@ -1,13 +1,13 @@
 # huragok — 3D Asset Generation
 
-Generate 3D models (.glb) from text descriptions using the huragok CLI.
+Generate 3D models (.glb) from text descriptions or images using the huragok CLI.
 
 ## When to use
 
 Use this skill when the user asks to:
 - Create, generate, or make a 3D model or game asset
 - Replace or regenerate an existing 3D model
-- Turn a description into a .glb file
+- Turn a description or an image (concept art, a screenshot, a sketch) into a .glb file
 
 ## Prerequisites
 
@@ -19,16 +19,21 @@ huragok calls each 3D vendor's own API. Every vendor is optional; set the keys f
 
 If none are set, huragok exits with an error listing them; tell the user which keys to set.
 
+`--concept` also needs `HURAGOK_OPENAI_KEY`.
+
 ## Usage
 
 ```bash
-huragok create "<prompt>" [--providers meshy,tripo] [--out-dir <dir>] [--timeout 10m]
+huragok create "<prompt>" [--concept] [--providers meshy,tripo] [--out-dir <dir>] [--timeout 10m]
+huragok create --from <image.png|image.jpg> [--providers ...] [--out-dir <dir>] [--timeout 10m]
 ```
 
-The prompt goes to every selected vendor's text-to-3D API in parallel. Takes ~1-3 minutes total.
+The prompt goes to every selected vendor's text-to-3D API in parallel; with `--concept` or `--from`, one image goes to every vendor's image-to-3D API instead. Takes ~1-3 minutes total.
 
+- `--concept`: generate one concept image from the prompt with OpenAI `gpt-image-2.6-flare`, save it as `concept.png`, and send it to every vendor instead of the prompt. Rerunning the same prompt into the same `--out-dir` reuses `concept.png`; delete it for a new image. If OpenAI rejects the prompt (`moderation_blocked`), rephrase it.
+- `--from`: send the user's PNG or JPEG to every vendor; don't pass a prompt with it, and don't combine it with `--concept`. Saved as `input.png`/`input.jpg`. Hunyuan3D needs 128-5000 px per side and ≤ ~4.5 MB; Meshy and Tripo ≤ 20 MB.
 - `--providers`: comma-separated vendors to run (`hunyuan`, `meshy`, `tripo`, `rodin`). Default: every vendor whose keys are set. Naming a vendor without its keys is an error.
-- `--out-dir`: where the files go (default `huragok-out`). Use one directory per asset. Rerunning the same prompt there merges: vendors that succeed replace their model, vendors that fail keep their earlier model. A different prompt deletes the old models first.
+- `--out-dir`: where the files go (default `huragok-out`). Use one directory per asset. Rerunning the same prompt and image there merges: vendors that succeed replace their model, vendors that fail keep their earlier model. A different prompt or image deletes the old models first.
 - `--timeout`: per-vendor time limit (default `10m`).
 
 ## Writing prompts
@@ -49,7 +54,8 @@ Good prompt examples:
 
 In `--out-dir`:
 - `<vendor>.glb`: one model per vendor that succeeded (`hunyuan.glb`, `meshy.glb`, `tripo.glb`, `rodin.glb`)
-- `run.json`: the prompt, `created_at` (first run of this prompt here), `updated_at` (latest run), and one entry per vendor with `provider`, `status` (`ok`, `failed` or `cancelled`), `file`, `seconds`, `cost` (as the vendor reports it; Hunyuan3D reports none), `task_id` (the vendor's job ID), `error`, and `last_error` (a later failed rerun that kept this `ok` model)
+- `concept.png` or `input.png`/`input.jpg`: the image every vendor received, for `--concept` and `--from` runs
+- `run.json`: the prompt (absent for `--from`), `image` (`file`, `source` `concept` or `file`, `model` or `path`, `sha256`; absent for text runs), `created_at` (first run of this prompt here), `updated_at` (latest run), and one entry per vendor with `provider`, `status` (`ok`, `failed` or `cancelled`), `file`, `seconds`, `cost` (as the vendor reports it; Hunyuan3D reports none), `task_id` (the vendor's job ID), `error`, and `last_error` (a later failed rerun that kept this `ok` model)
 
 ## Error handling
 

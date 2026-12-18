@@ -17,7 +17,7 @@ Named after the <a href="https://www.halopedia.org/Huragok">Huragok</a> (Enginee
 
 ## Status
 
-huragok has one command today: `huragok create "<prompt>" [--providers <list>] [--out-dir <dir>] [--timeout <duration>]`. It sends the prompt to every selected vendor's text-to-3D API in parallel and writes `<out-dir>/<vendor>.glb` for each vendor that succeeds, plus `<out-dir>/run.json` with every vendor's status, time, reported cost and error. It ships with a [Claude Code skill file](skills/huragok.md) for that command.
+huragok has one command today: `huragok create "<prompt>" [--concept] [--providers <list>] [--out-dir <dir>] [--timeout <duration>]`, or `huragok create --from <image>` in place of the prompt. It sends the prompt to every selected vendor's text-to-3D API in parallel, or one image to every vendor's image-to-3D API, and writes `<out-dir>/<vendor>.glb` for each vendor that succeeds, plus `<out-dir>/run.json` with every vendor's status, time, reported cost and error. It ships with a [Claude Code skill file](skills/huragok.md) for that command.
 
 | Vendor | `--providers` name | Keys | Prompt limit | Default model | Cost per model |
 |---|---|---|---|---|---|
@@ -42,6 +42,7 @@ export HURAGOK_HUNYUAN_SECRET_KEY="..."  # Tencent Cloud SecretKey
 export HURAGOK_MESHY_KEY="..."
 export HURAGOK_TRIPO_KEY="..."
 export HURAGOK_RODIN_KEY="..."
+export HURAGOK_OPENAI_KEY="..."          # only for --concept
 ```
 
 ### 2. Build
@@ -61,8 +62,12 @@ All vendors run at the same time, usually finishing in 1-3 minutes. Models land 
 Flags:
 
 - `--providers meshy,tripo` runs only those vendors (each must have its keys set). Default: every vendor with keys set.
-- `--out-dir <dir>` changes where the files go (default `huragok-out`). Rerunning the same prompt into the same directory merges into its `run.json`: vendors that succeed replace their earlier model, and a vendor that fails keeps its earlier model and records the failure as `last_error`. A different prompt first deletes the models the old `run.json` lists.
+- `--out-dir <dir>` changes where the files go (default `huragok-out`). Rerunning the same prompt into the same directory merges into its `run.json`: vendors that succeed replace their earlier model, and a vendor that fails keeps its earlier model and records the failure as `last_error`.
 - `--timeout 15m` changes the per-vendor time limit (default `10m`).
+- `--concept` first generates one concept image from the prompt with OpenAI `gpt-image-2.6-flare` (needs `HURAGOK_OPENAI_KEY`), saves it as `<out-dir>/concept.png`, and sends that image instead of the prompt to every vendor. Rerunning the same prompt into the same directory reuses `concept.png` instead of paying for a new one; delete it to get a fresh image.
+- `--from shot.png` sends your own PNG or JPEG to every vendor instead of a prompt (don't pass a prompt with it). The image is copied to `<out-dir>/input.png` (or `input.jpg`).
+
+Every vendor gets the identical image, so the models compare fairly. `run.json` records it under `image` (`file`, `source` `concept` or `file`, `model` or `path`, `sha256`). A different prompt or image first deletes the models and image the old `run.json` lists.
 
 If at least one vendor produces a model, huragok exits 0; vendors that failed are listed in the output and in `run.json`, with the vendor's task ID when the job was submitted. It exits 1 only when every vendor in this run fails or the setup is wrong (no keys, unknown vendor name). Ctrl-C cancels the running vendors, still writes `run.json` (status `cancelled`) and exits 130; a second Ctrl-C quits immediately.
 
@@ -71,6 +76,8 @@ While vendors run, a status line every 30 seconds shows each unfinished vendor's
 ### Prompt limits and moderation
 
 Keep prompts within the shortest limit of the vendors you run: Hunyuan3D accepts 200 characters, Meshy 800, Tripo and Rodin 1024. A vendor whose limit is exceeded fails right away without being called; the others still run. Each vendor applies its own content moderation and may reject a prompt the others accept; huragok doesn't retry a rejected prompt.
+
+Images must be PNG or JPEG. Hunyuan3D needs each side between 128 and 5000 pixels and at most 6 MB once base64-encoded (about 4.5 MB on disk); Meshy at most 20 MB and each side at least 32 pixels; Tripo at most 20 MB. As with prompts, a vendor whose limits the image breaks fails without being called.
 
 ---
 
@@ -148,7 +155,7 @@ The audience sees:
 
 # Planned design (not built yet)
 
-The sections below describe the full design from [PLAN.md](PLAN.md). Only `huragok create` with `--providers`, `--out-dir` and `--timeout` exists today; see [Status](#status).
+The sections below describe the full design from [PLAN.md](PLAN.md). Only `huragok create` with `--providers`, `--out-dir`, `--timeout`, `--concept` and a single-image `--from` exists today; see [Status](#status).
 
 ## Usage scenarios
 

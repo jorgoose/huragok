@@ -2,6 +2,8 @@ package create
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +25,8 @@ type Options struct {
 	OutDir    string        // default "huragok-out" (set by the CLI)
 	Providers []string      // empty = every provider whose keys are set
 	Timeout   time.Duration // per provider; default 10m (set by the CLI)
+	Concept   bool          // generate a concept image from Prompt and send that image instead of the prompt
+	ImagePath string        // send this PNG/JPEG to every vendor instead of a prompt (--from)
 }
 
 // ErrInterrupted is returned when the run was cancelled (Ctrl-C) before every vendor finished.
@@ -31,14 +35,52 @@ var ErrInterrupted = errors.New("interrupted")
 // heartbeatInterval is a var so tests can shorten it.
 var heartbeatInterval = 30 * time.Second
 
-// Run sends the prompt to every selected vendor in parallel and writes <vendor>.glb plus run.json to opts.OutDir.
-// Rerunning the same prompt into the same directory merges into its run.json; a different prompt replaces it.
+// Run sends the prompt, a concept image made from it, or the --from image to every selected vendor in parallel
+// and writes <vendor>.glb plus run.json to opts.OutDir. Rerunning the same prompt and image into the same
+// directory merges into its run.json; a different prompt or image replaces it.
 func Run(ctx context.Context, opts Options) error {
+	switch {
+	case opts.Concept && opts.ImagePath != "":
+		return errors.New("--concept and --from can't be combined")
+	case opts.ImagePath != "" && opts.Prompt != "":
+		return errors.New("--from sends only the image; drop the prompt")
+	case opts.ImagePath == "" && opts.Prompt == "":
+		return errors.New("give a prompt, or --from <image>")
+	}
+
+	var concept conceptGenerator
+	if opts.Concept {
+		key := os.Getenv("HURAGOK_OPENAI_KEY")
+		if key == "" {
+			return errors.New("--concept needs HURAGOK_OPENAI_KEY")
+		}
+		concept = provider.NewOpenAIImage(key)
+	}
+
+	var from *provider.Image
+	if opts.ImagePath != "" {
+		data, err := os.ReadFile(opts.ImagePath)
+		if err != nil {
+			return fmt.Errorf("reading --from image: %w", err)
+		}
+		img, err := provider.LoadImage(data)
+		if err != nil {
+			return fmt.Errorf("--from %s: %w", opts.ImagePath, err)
+		}
+		from = &img
+	}
+
 	providers, err := selectProviders(opts.Providers)
 	if err != nil {
 		return err
 	}
-	return run(ctx, opts, providers)
+	return run(ctx, opts, providers, from, concept)
+}
+
+// conceptGenerator makes the concept image for --concept; tests fake it.
+type conceptGenerator interface {
+	Model() string
+	Generate(ctx context.Context, prompt string) (provider.Image, error)
 }
 
 type registryEntry struct {
@@ -116,10 +158,33 @@ func indexOfProvider(name string) int {
 }
 
 type runFile struct {
-	Prompt    string       `json:"prompt"`
-	CreatedAt string       `json:"created_at"` // RFC 3339 UTC, start of the first run for this prompt in this dir
+	Prompt    string       `json:"prompt,omitempty"` // absent for --from runs
+	Image     *runImage    `json:"image,omitempty"`
+	CreatedAt string       `json:"created_at"` // RFC 3339 UTC, start of the first run for this prompt and image in this dir
 	UpdatedAt string       `json:"updated_at"` // RFC 3339 UTC, start of the latest run
 	Results   []runOutcome `json:"results"`    // first-seen order
+}
+
+// runImage is the image every vendor received; absent for text-to-3D runs.
+type runImage struct {
+	File   string `json:"file"`            // "concept.png", "input.png" or "input.jpg", relative to out-dir
+	Source string `json:"source"`          // "concept" | "file"
+	Model  string `json:"model,omitempty"` // concept only, e.g. "gpt-image-2.6-flare"
+	Path   string `json:"path,omitempty"`  // file only: the --from path as given
+	SHA256 string `json:"sha256"`          // lowercase hex of the image bytes
+}
+
+// sameImage reports whether two runs sent the same image, or both sent none.
+func sameImage(a, b *runImage) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Source == b.Source && a.SHA256 == b.SHA256
+}
+
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 type runOutcome struct {
@@ -133,32 +198,60 @@ type runOutcome struct {
 	LastError string  `json:"last_error,omitempty"` // a later failed attempt that kept this ok model
 }
 
-func run(ctx context.Context, opts Options, providers []provider.Provider) error {
+// run generates with every provider. from is the --from image and concept the --concept generator;
+// both nil means text-to-3D.
+func run(ctx context.Context, opts Options, providers []provider.Provider, from *provider.Image, concept conceptGenerator) error {
 	started := time.Now()
 	if err := os.MkdirAll(opts.OutDir, 0755); err != nil {
 		return fmt.Errorf("creating output directory: %w", err)
 	}
 
 	prev := loadRunFile(opts.OutDir)
-	cleared := 0
-	if prev != nil && prev.Prompt != opts.Prompt {
+	display.Header()
+	if opts.Prompt != "" {
+		display.Prompt(opts.Prompt)
+	} else {
+		display.ImageFile(opts.ImagePath)
+	}
+
+	img, ri, reused, err := resolveImage(ctx, opts, prev, from, concept)
+	if err != nil {
+		return err
+	}
+
+	if prev != nil && !(prev.Prompt == opts.Prompt && sameImage(prev.Image, ri)) {
 		n, err := removeModels(opts.OutDir, prev.Results)
 		if err != nil {
 			return err
 		}
-		cleared, prev = n, nil
+		if prev.Image != nil {
+			file := filepath.Base(prev.Image.File)
+			if err := os.Remove(filepath.Join(opts.OutDir, file)); err != nil && !os.IsNotExist(err) {
+				return fmt.Errorf("removing old image %s: %w", file, err)
+			}
+		}
+		prev = nil
+		if n > 0 {
+			display.Cleared(n, opts.OutDir)
+		}
+	}
+
+	if ri != nil && !reused {
+		if err := writeFileAtomic(filepath.Join(opts.OutDir, ri.File), img.Data); err != nil {
+			return fmt.Errorf("writing %s: %w", ri.File, err)
+		}
+	}
+
+	in := provider.Input{Prompt: opts.Prompt}
+	if img != nil {
+		in = provider.Input{Image: img}
 	}
 
 	names := make([]string, len(providers))
 	for i, p := range providers {
 		names[i] = p.Name()
 	}
-	display.Header()
-	display.Prompt(opts.Prompt)
-	if cleared > 0 {
-		display.Cleared(cleared, opts.OutDir)
-	}
-	display.Started(names)
+	display.Started(names, img != nil)
 
 	var mu sync.Mutex // guards statuses and finished
 	statuses := make([]string, len(providers))
@@ -203,7 +296,7 @@ func run(ctx context.Context, opts Options, providers []provider.Provider) error
 				statuses[i] = s
 				mu.Unlock()
 			}
-			outcomes[i] = generateOne(ctx, opts, p, progress)
+			outcomes[i] = generateOne(ctx, opts, p, in, progress)
 			mu.Lock()
 			finished[i] = true
 			mu.Unlock()
@@ -222,6 +315,7 @@ func run(ctx context.Context, opts Options, providers []provider.Provider) error
 
 	rf := runFile{
 		Prompt:    opts.Prompt,
+		Image:     ri,
 		CreatedAt: started.UTC().Format(time.RFC3339),
 		UpdatedAt: started.UTC().Format(time.RFC3339),
 	}
@@ -254,6 +348,42 @@ func run(ctx context.Context, opts Options, providers []provider.Provider) error
 		return fmt.Errorf("all %d providers failed", len(providers))
 	}
 	return nil
+}
+
+// resolveImage returns the image to send and its run.json entry: from as given, the previous concept image
+// when prev used the same prompt and its file is intact (reused), or a newly generated concept image.
+// Text runs get nils. A failed concept generation leaves out-dir untouched.
+func resolveImage(ctx context.Context, opts Options, prev *runFile, from *provider.Image, concept conceptGenerator) (*provider.Image, *runImage, bool, error) {
+	switch {
+	case from != nil:
+		return from, &runImage{File: "input" + from.Ext(), Source: "file", Path: opts.ImagePath, SHA256: sha256Hex(from.Data)}, false, nil
+	case concept == nil:
+		return nil, nil, false, nil
+	}
+
+	if prev != nil && prev.Prompt == opts.Prompt && prev.Image != nil && prev.Image.Source == "concept" {
+		path := filepath.Join(opts.OutDir, filepath.Base(prev.Image.File))
+		if data, err := os.ReadFile(path); err == nil && sha256Hex(data) == prev.Image.SHA256 {
+			if img, err := provider.LoadImage(data); err == nil {
+				ri := *prev.Image
+				display.ConceptReused(path)
+				return &img, &ri, true, nil
+			}
+		}
+	}
+
+	display.ConceptStarted(concept.Model())
+	start := time.Now()
+	img, err := concept.Generate(ctx, opts.Prompt)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, nil, false, ErrInterrupted
+		}
+		return nil, nil, false, err
+	}
+	ri := &runImage{File: "concept.png", Source: "concept", Model: concept.Model(), SHA256: sha256Hex(img.Data)}
+	display.ConceptDone(filepath.Join(opts.OutDir, ri.File), float64(len(img.Data))/(1024*1024), time.Since(start))
+	return &img, ri, false, nil
 }
 
 // loadRunFile reads dir/run.json; nil if it is missing or unreadable, in which case it gets overwritten.
@@ -310,8 +440,8 @@ func mergeOutcomes(results, outcomes []runOutcome) []runOutcome {
 	return results
 }
 
-// generateOne runs a single provider under the per-provider timeout and writes its GLB.
-func generateOne(ctx context.Context, opts Options, p provider.Provider, progress func(string)) runOutcome {
+// generateOne runs a single provider on in under the per-provider timeout and writes its GLB.
+func generateOne(ctx context.Context, opts Options, p provider.Provider, in provider.Input, progress func(string)) runOutcome {
 	name := p.Name()
 	start := time.Now()
 	pctx, cancel := context.WithTimeout(ctx, opts.Timeout)
@@ -319,7 +449,7 @@ func generateOne(ctx context.Context, opts Options, p provider.Provider, progres
 
 	file := name + ".glb"
 	path := filepath.Join(opts.OutDir, file)
-	res, err := p.Generate(pctx, opts.Prompt, progress)
+	res, err := p.Generate(pctx, in, progress)
 	if err == nil {
 		err = writeFileAtomic(path, res.GLB)
 	}

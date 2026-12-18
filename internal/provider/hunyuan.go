@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 
 	"github.com/tencentcloud/tencentcloud-sdk-go-intl-en/tencentcloud/common"
@@ -9,16 +10,23 @@ import (
 	hunyuan "github.com/tencentcloud/tencentcloud-sdk-go-intl-en/tencentcloud/hunyuan/v20230901"
 )
 
-// Hunyuan generates models with Tencent Hunyuan3D Rapid text-to-3D.
+// Hunyuan generates models with Tencent Hunyuan3D Rapid text-to-3D and image-to-3D.
 type Hunyuan struct {
 	SecretID, SecretKey string
 }
 
 func (Hunyuan) Name() string { return "hunyuan" }
 
-// Generate submits prompt to Hunyuan3D Rapid, waits for the job, and downloads the GLB.
-func (h Hunyuan) Generate(ctx context.Context, prompt string, progress func(string)) (Result, error) {
-	if err := checkPromptLength("hunyuan", prompt, 200); err != nil {
+// Generate submits the prompt or image to Hunyuan3D Rapid, waits for the job, and downloads the GLB.
+func (h Hunyuan) Generate(ctx context.Context, in Input, progress func(string)) (Result, error) {
+	if in.Image != nil {
+		if err := checkImage("hunyuan", in.Image, 0, 128, 5000); err != nil {
+			return Result{}, err
+		}
+		if n := base64.StdEncoding.EncodedLen(len(in.Image.Data)); n > 6<<20 {
+			return Result{}, fmt.Errorf("image is %.1f MB base64-encoded; hunyuan accepts at most 6 MB", float64(n)/(1<<20))
+		}
+	} else if err := checkPromptLength("hunyuan", in.Prompt, 200); err != nil {
 		return Result{}, err
 	}
 
@@ -33,7 +41,12 @@ func (h Hunyuan) Generate(ctx context.Context, prompt string, progress func(stri
 	}
 
 	request := hunyuan.NewSubmitHunyuanTo3DRapidJobRequest()
-	request.Prompt = common.StringPtr(prompt)
+	// The API rejects a prompt and an image together.
+	if in.Image != nil {
+		request.ImageBase64 = common.StringPtr(in.Image.Base64())
+	} else {
+		request.Prompt = common.StringPtr(in.Prompt)
+	}
 	request.ResultFormat = common.StringPtr("GLB")
 	request.EnablePBR = common.BoolPtr(true)
 

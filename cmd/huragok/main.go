@@ -24,8 +24,8 @@ func main() {
 
 	createCmd := &cobra.Command{
 		Use:   "create [prompt]",
-		Short: "Generate a 3D model from a text description",
-		Args:  cobra.ExactArgs(1),
+		Short: "Generate a 3D model from a text description or an image",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Arguments and flags parsed fine, so a failure from here on is not a usage problem.
 			cmd.SilenceUsage = true
@@ -41,11 +41,25 @@ func main() {
 			if err != nil {
 				return fmt.Errorf("reading --timeout flag: %w", err)
 			}
+			concept, err := cmd.Flags().GetBool("concept")
+			if err != nil {
+				return fmt.Errorf("reading --concept flag: %w", err)
+			}
+			from, err := cmd.Flags().GetString("from")
+			if err != nil {
+				return fmt.Errorf("reading --from flag: %w", err)
+			}
+			prompt := ""
+			if len(args) > 0 {
+				prompt = args[0]
+			}
 			return create.Run(cmd.Context(), create.Options{
-				Prompt:    args[0],
+				Prompt:    prompt,
 				OutDir:    outDir,
 				Providers: providers,
 				Timeout:   timeout,
+				Concept:   concept,
+				ImagePath: from,
 			})
 		},
 	}
@@ -53,6 +67,8 @@ func main() {
 	createCmd.Flags().StringSlice("providers", nil, "comma-separated vendors to run (hunyuan, meshy, tripo, rodin); default: every vendor with keys set")
 	createCmd.Flags().String("out-dir", "huragok-out", "directory for <vendor>.glb files and run.json")
 	createCmd.Flags().Duration("timeout", 10*time.Minute, "per-vendor time limit")
+	createCmd.Flags().Bool("concept", false, "generate a concept image from the prompt with OpenAI (needs HURAGOK_OPENAI_KEY) and send that image to every vendor")
+	createCmd.Flags().String("from", "", "send this PNG or JPEG to every vendor instead of a prompt")
 
 	root.AddCommand(createCmd)
 

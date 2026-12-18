@@ -79,7 +79,7 @@ func TestMeshyGenerate(t *testing.T) {
 	defer server.Close()
 
 	progress, got := recordProgress()
-	res, err := Meshy{APIKey: "k", BaseURL: server.URL}.Generate(context.Background(), "crate", progress)
+	res, err := Meshy{APIKey: "k", BaseURL: server.URL}.Generate(context.Background(), Input{Prompt: "crate"}, progress)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,11 +106,53 @@ func TestMeshyTaskFailed(t *testing.T) {
 	}))
 	defer server.Close()
 
-	res, err := Meshy{APIKey: "k", BaseURL: server.URL}.Generate(context.Background(), "crate", noProgress)
+	res, err := Meshy{APIKey: "k", BaseURL: server.URL}.Generate(context.Background(), Input{Prompt: "crate"}, noProgress)
 	if err == nil || !strings.Contains(err.Error(), "bad prompt") {
 		t.Fatalf("expected task failure, got %v", err)
 	}
 	if res.TaskID != "task-1" {
 		t.Errorf("TaskID = %q, want task-1", res.TaskID)
+	}
+}
+
+func TestMeshyGenerateFromImage(t *testing.T) {
+	fastPolling(t)
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/files/model.glb":
+			serveFakeGLB(w)
+		case r.Method == http.MethodPost && r.URL.Path == "/openapi/v2/image-to-3d":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			if url, _ := body["image_url"].(string); !strings.HasPrefix(url, "data:image/png;base64,") {
+				t.Errorf("image_url = %.40q", url)
+			}
+			if _, ok := body["prompt"]; ok {
+				t.Error("image-to-3D request must not send a prompt")
+			}
+			if body["ai_model"] != "meshy-7.5" || body["texture_model"] != "meshy-7" {
+				t.Errorf("unexpected create body: %v", body)
+			}
+			w.WriteHeader(http.StatusAccepted)
+			w.Write([]byte(`{"id":"task-2"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/openapi/v2/tasks/task-2":
+			w.Write([]byte(`{"id":"task-2","status":"SUCCEEDED","consumed_credits":30,"output":{"model_urls":{"glb":"` +
+				server.URL + `/files/model.glb"}}}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	res, err := Meshy{APIKey: "k", BaseURL: server.URL}.Generate(context.Background(), Input{Image: testImage(t, 64, 64)}, noProgress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(res.GLB) != "glTF fake" || res.TaskID != "task-2" {
+		t.Errorf("got GLB %q task %q", res.GLB, res.TaskID)
 	}
 }

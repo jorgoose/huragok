@@ -6,7 +6,7 @@ import (
 	"net/http"
 )
 
-// Meshy generates models with Meshy's text-to-3D API.
+// Meshy generates models with Meshy's text-to-3D and image-to-3D APIs.
 type Meshy struct {
 	APIKey, BaseURL string
 }
@@ -33,21 +33,30 @@ type meshyTask struct {
 	} `json:"output"`
 }
 
-// Generate creates a textured text-to-3D task, waits for it, and downloads the GLB.
-func (m Meshy) Generate(ctx context.Context, prompt string, progress func(string)) (Result, error) {
-	if err := checkPromptLength("meshy", prompt, 800); err != nil {
-		return Result{}, err
-	}
-
+// Generate creates a textured text-to-3D or image-to-3D task, waits for it, and downloads the GLB.
+func (m Meshy) Generate(ctx context.Context, in Input, progress func(string)) (Result, error) {
 	body := map[string]any{
-		"prompt":         prompt,
 		"ai_model":       "meshy-7.5",
 		"should_texture": true,
 		"texture_model":  "meshy-7",
 		"target_formats": []string{"glb"},
 	}
+	endpoint := "/openapi/v2/text-to-3d"
+	if in.Image != nil {
+		if err := checkImage("meshy", in.Image, 20<<20, 32, 0); err != nil {
+			return Result{}, err
+		}
+		body["image_url"] = in.Image.DataURI()
+		endpoint = "/openapi/v2/image-to-3d"
+	} else {
+		if err := checkPromptLength("meshy", in.Prompt, 800); err != nil {
+			return Result{}, err
+		}
+		body["prompt"] = in.Prompt
+	}
+
 	var created meshyTask
-	if err := sendJSON(ctx, http.MethodPost, m.BaseURL+"/openapi/v2/text-to-3d", m.APIKey, body, &created); err != nil {
+	if err := sendJSON(ctx, http.MethodPost, m.BaseURL+endpoint, m.APIKey, body, &created); err != nil {
 		return Result{}, fmt.Errorf("meshy: creating task: %w", err)
 	}
 	if created.ID == "" {

@@ -47,9 +47,34 @@ func Prompt(prompt string) {
 	fmt.Fprintf(out, "  %s  %s\n\n", labelStyle.Render("Prompt:"), prompt)
 }
 
-// Started announces the providers that are about to run in parallel.
-func Started(names []string) {
-	fmt.Fprintf(out, "  %s Generating with %s (in parallel)\n\n", labelStyle.Render("▸"), strings.Join(names, ", "))
+// ImageFile prints the --from image path.
+func ImageFile(path string) {
+	fmt.Fprintf(out, "  %s   %s\n\n", labelStyle.Render("Image:"), path)
+}
+
+// ConceptStarted announces the concept image request.
+func ConceptStarted(model string) {
+	fmt.Fprintf(out, "  %s Generating concept image with %s\n", labelStyle.Render("▸"), model)
+}
+
+// ConceptDone prints the saved concept image.
+func ConceptDone(path string, sizeMB float64, elapsed time.Duration) {
+	details := fmt.Sprintf("%.1f MB, %s", sizeMB, elapsed.Round(100*time.Millisecond))
+	fmt.Fprintf(out, "  %s concept  %s %s\n\n", successStyle.Render("✓"), path, dimStyle.Render("("+details+")"))
+}
+
+// ConceptReused reports that an earlier concept image for the same prompt is being sent again.
+func ConceptReused(path string) {
+	fmt.Fprintf(out, "  %s Reusing concept image %s (delete it to generate a new one)\n\n", labelStyle.Render("▸"), path)
+}
+
+// Started announces the providers that are about to run in parallel; fromImage notes they get the image.
+func Started(names []string, fromImage bool) {
+	mode := "in parallel"
+	if fromImage {
+		mode += ", from the image"
+	}
+	fmt.Fprintf(out, "  %s Generating with %s (%s)\n\n", labelStyle.Render("▸"), strings.Join(names, ", "), mode)
 }
 
 // ProviderDone prints one provider's finished model.
@@ -81,9 +106,9 @@ func Heartbeat(elapsed time.Duration, parts []string) {
 	fmt.Fprintln(out, dimStyle.Render(fmt.Sprintf("  … %s: %s", elapsed.Round(time.Second), strings.Join(parts, ", "))))
 }
 
-// Cleared reports models deleted because out-dir held results for a different prompt.
+// Cleared reports models deleted because out-dir held results for a different prompt or image.
 func Cleared(n int, outDir string) {
-	fmt.Fprintf(out, "  %s Removed %d model(s) from a previous prompt in %s\n", labelStyle.Render("▸"), n, outDir)
+	fmt.Fprintf(out, "  %s Removed %d model(s) from a previous prompt or image in %s\n", labelStyle.Render("▸"), n, outDir)
 }
 
 // Summary prints how many providers produced a model and where they went.

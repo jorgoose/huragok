@@ -47,24 +47,33 @@ type rodinDownloadResponse struct {
 	Error string `json:"error"`
 }
 
-// Generate submits a text-only Rodin task, waits for every job, and downloads the GLB.
-func (r Rodin) Generate(ctx context.Context, prompt string, progress func(string)) (Result, error) {
-	if err := checkPromptLength("rodin", prompt, 1024); err != nil {
-		return Result{}, err
+// Generate submits a text-only or image-only Rodin task, waits for every job, and downloads the GLB.
+// Rodin documents no image limits, so images go through unchecked.
+func (r Rodin) Generate(ctx context.Context, in Input, progress func(string)) (Result, error) {
+	var fields [][2]string
+	if in.Image == nil {
+		if err := checkPromptLength("rodin", in.Prompt, 1024); err != nil {
+			return Result{}, err
+		}
+		fields = append(fields, [2]string{"prompt", in.Prompt})
 	}
 
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
-	fields := [][2]string{
-		{"prompt", prompt},
-		{"tier", "Gen-2.5-Low"},
-		{"mesh_mode", "Raw"},
-		{"quality", "medium"},
-		{"geometry_file_format", "glb"},
-		{"material", "PBR"},
-	}
+	fields = append(fields,
+		[2]string{"tier", "Gen-2.5-Low"},
+		[2]string{"mesh_mode", "Raw"},
+		[2]string{"quality", "medium"},
+		[2]string{"geometry_file_format", "glb"},
+		[2]string{"material", "PBR"},
+	)
 	for _, f := range fields {
 		if err := w.WriteField(f[0], f[1]); err != nil {
+			return Result{}, fmt.Errorf("rodin: building request: %w", err)
+		}
+	}
+	if in.Image != nil {
+		if err := writeImagePart(w, "images", *in.Image); err != nil {
 			return Result{}, fmt.Errorf("rodin: building request: %w", err)
 		}
 	}

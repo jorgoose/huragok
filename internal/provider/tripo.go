@@ -1,14 +1,17 @@
 package provider
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"mime/multipart"
 	"net/http"
 )
 
 const tripoModel = "v3.1-20260211"
 
-// Tripo generates models with Tripo's V3 text-to-model API.
+// Tripo generates models with Tripo's V3 text-to-model and image-to-model APIs.
 type Tripo struct {
 	APIKey, BaseURL string
 }
@@ -28,6 +31,14 @@ type tripoCreateResponse struct {
 	} `json:"data"`
 }
 
+type tripoUploadResponse struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	Data    struct {
+		FileToken string `json:"file_token"`
+	} `json:"data"`
+}
+
 type tripoTaskResponse struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
@@ -43,15 +54,29 @@ type tripoTaskResponse struct {
 	} `json:"data"`
 }
 
-// Generate creates a text-to-model task, waits for it, and downloads the GLB.
-func (t Tripo) Generate(ctx context.Context, prompt string, progress func(string)) (Result, error) {
-	if err := checkPromptLength("tripo", prompt, 1024); err != nil {
-		return Result{}, err
+// Generate creates a text-to-model or image-to-model task, waits for it, and downloads the GLB.
+func (t Tripo) Generate(ctx context.Context, in Input, progress func(string)) (Result, error) {
+	endpoint := "/generation/text-to-model"
+	var body map[string]string
+	if in.Image != nil {
+		if err := checkImage("tripo", in.Image, 20<<20, 0, 0); err != nil {
+			return Result{}, err
+		}
+		token, err := t.upload(ctx, *in.Image)
+		if err != nil {
+			return Result{}, fmt.Errorf("tripo: uploading image: %w", err)
+		}
+		endpoint = "/generation/image-to-model"
+		body = map[string]string{"input": token, "model": tripoModel}
+	} else {
+		if err := checkPromptLength("tripo", in.Prompt, 1024); err != nil {
+			return Result{}, err
+		}
+		body = map[string]string{"prompt": in.Prompt, "model": tripoModel}
 	}
 
 	var created tripoCreateResponse
-	body := map[string]string{"prompt": prompt, "model": tripoModel}
-	if err := sendJSON(ctx, http.MethodPost, t.BaseURL+"/generation/text-to-model", t.APIKey, body, &created); err != nil {
+	if err := sendJSON(ctx, http.MethodPost, t.BaseURL+endpoint, t.APIKey, body, &created); err != nil {
 		return Result{}, fmt.Errorf("tripo: creating task: %w", err)
 	}
 	if created.Code != 0 {
@@ -100,4 +125,39 @@ func (t Tripo) Generate(ctx context.Context, prompt string, progress func(string
 		cost = "$" + task.Data.CostAmount
 	}
 	return Result{GLB: data, Cost: cost, TaskID: taskID}, nil
+}
+
+// upload sends img to Tripo's file store and returns the token that image-to-model takes as input.
+// Uploads aren't billed, so transient failures are retried.
+func (t Tripo) upload(ctx context.Context, img Image) (string, error) {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	if err := writeImagePart(w, "file", img); err != nil {
+		return "", fmt.Errorf("building request: %w", err)
+	}
+	if err := w.Close(); err != nil {
+		return "", fmt.Errorf("building request: %w", err)
+	}
+	body := buf.Bytes()
+
+	var resp tripoUploadResponse
+	err := retry(ctx, 3, func() error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.BaseURL+"/files", bytes.NewReader(body))
+		if err != nil {
+			return fmt.Errorf("creating request: %w", err)
+		}
+		req.Header.Set("Content-Type", w.FormDataContentType())
+		resp = tripoUploadResponse{}
+		return send(req, t.APIKey, &resp)
+	})
+	if err != nil {
+		return "", err
+	}
+	if resp.Code != 0 {
+		return "", fmt.Errorf("code %d: %s", resp.Code, resp.Message)
+	}
+	if resp.Data.FileToken == "" {
+		return "", errors.New("no file_token in response")
+	}
+	return resp.Data.FileToken, nil
 }

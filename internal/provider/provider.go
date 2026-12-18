@@ -16,12 +16,13 @@ import (
 	tcerr "github.com/tencentcloud/tencentcloud-sdk-go-intl-en/tencentcloud/common/errors"
 )
 
-// Provider turns a text prompt into a GLB using one vendor's API.
+// Provider turns a text prompt or an image into a GLB using one vendor's API.
 type Provider interface {
 	Name() string // "hunyuan" | "meshy" | "tripo" | "rodin"
-	// Generate calls progress with a short status ("queued", "running", "45%", "generating", "downloading")
+	// Generate turns in.Prompt (text-to-3D) or in.Image (image-to-3D) into a GLB.
+	// It calls progress with a short status ("queued", "running", "45%", "generating", "downloading")
 	// whenever it learns something new. progress is never nil.
-	Generate(ctx context.Context, prompt string, progress func(status string)) (Result, error)
+	Generate(ctx context.Context, in Input, progress func(status string)) (Result, error)
 }
 
 // Result is one vendor's finished model.
