@@ -33,6 +33,7 @@ type tripoTaskResponse struct {
 	Message string `json:"message"`
 	Data    struct {
 		Status       string `json:"status"`
+		Progress     int    `json:"progress"` // 0-100
 		ErrorCode    int    `json:"error_code"`
 		ErrorMessage string `json:"error_message"`
 		Output       struct {
@@ -43,7 +44,7 @@ type tripoTaskResponse struct {
 }
 
 // Generate creates a text-to-model task, waits for it, and downloads the GLB.
-func (t Tripo) Generate(ctx context.Context, prompt string) (Result, error) {
+func (t Tripo) Generate(ctx context.Context, prompt string, progress func(string)) (Result, error) {
 	if err := checkPromptLength("tripo", prompt, 1024); err != nil {
 		return Result{}, err
 	}
@@ -59,11 +60,12 @@ func (t Tripo) Generate(ctx context.Context, prompt string) (Result, error) {
 	if created.Data.TaskID == "" {
 		return Result{}, fmt.Errorf("tripo: no task id in response")
 	}
+	taskID := created.Data.TaskID
 
 	var task tripoTaskResponse
 	err := poll(ctx, func() (bool, error) {
 		task = tripoTaskResponse{}
-		if err := sendJSON(ctx, http.MethodGet, t.BaseURL+"/tasks/"+created.Data.TaskID, t.APIKey, nil, &task); err != nil {
+		if err := sendJSON(ctx, http.MethodGet, t.BaseURL+"/tasks/"+taskID, t.APIKey, nil, &task); err != nil {
 			return false, fmt.Errorf("tripo: polling task: %w", err)
 		}
 		if task.Code != 0 {
@@ -77,20 +79,25 @@ func (t Tripo) Generate(ctx context.Context, prompt string) (Result, error) {
 			return true, nil
 		case "failed", "cancelled", "banned", "expired":
 			return false, fmt.Errorf("tripo: task %s: %s (code %d)", d.Status, d.ErrorMessage, d.ErrorCode)
+		case "queued":
+			progress("queued")
+		case "running":
+			progress(fmt.Sprintf("%d%%", d.Progress))
 		}
 		return false, nil
 	})
 	if err != nil {
-		return Result{}, err
+		return Result{TaskID: taskID}, err
 	}
 
+	progress("downloading")
 	data, err := downloadResult(ctx, task.Data.Output.ModelURL)
 	if err != nil {
-		return Result{}, fmt.Errorf("tripo: %w", err)
+		return Result{TaskID: taskID}, fmt.Errorf("tripo: %w", err)
 	}
 	cost := ""
 	if task.Data.CostAmount != "" {
 		cost = "$" + task.Data.CostAmount
 	}
-	return Result{GLB: data, Cost: cost}, nil
+	return Result{GLB: data, Cost: cost, TaskID: taskID}, nil
 }

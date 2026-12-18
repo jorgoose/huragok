@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -46,12 +47,16 @@ func TestTripoGenerate(t *testing.T) {
 	}))
 	defer server.Close()
 
-	res, err := Tripo{APIKey: "k", BaseURL: server.URL}.Generate(context.Background(), "crate")
+	progress, got := recordProgress()
+	res, err := Tripo{APIKey: "k", BaseURL: server.URL}.Generate(context.Background(), "crate", progress)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(res.GLB) != "glTF fake" || res.Cost != "$0.20" {
-		t.Errorf("got GLB %q cost %q", res.GLB, res.Cost)
+	if string(res.GLB) != "glTF fake" || res.Cost != "$0.20" || res.TaskID != "t1" {
+		t.Errorf("got GLB %q cost %q task %q", res.GLB, res.Cost, res.TaskID)
+	}
+	if !slices.Contains(*got, "40%") {
+		t.Errorf("progress = %v, want 40%%", *got)
 	}
 	if polls != 2 {
 		t.Errorf("polls = %d, want 2", polls)
@@ -69,7 +74,7 @@ func TestTripoCreateErrorCode(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := Tripo{APIKey: "k", BaseURL: server.URL}.Generate(context.Background(), "crate")
+	_, err := Tripo{APIKey: "k", BaseURL: server.URL}.Generate(context.Background(), "crate", noProgress)
 	if err == nil || !strings.Contains(err.Error(), "insufficient balance") {
 		t.Fatalf("expected balance error, got %v", err)
 	}

@@ -6,15 +6,24 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
 func fastPolling(t *testing.T) {
-	old := pollInterval
-	pollInterval = time.Millisecond
-	t.Cleanup(func() { pollInterval = old })
+	oldPoll, oldRetry := pollInterval, retryDelay
+	pollInterval, retryDelay = time.Millisecond, time.Millisecond
+	t.Cleanup(func() { pollInterval, retryDelay = oldPoll, oldRetry })
+}
+
+func noProgress(string) {}
+
+// recordProgress returns a progress func and the statuses it has seen.
+func recordProgress() (func(string), *[]string) {
+	var got []string
+	return func(s string) { got = append(got, s) }, &got
 }
 
 func serveFakeGLB(w http.ResponseWriter) {
@@ -52,8 +61,12 @@ func TestMeshyGenerate(t *testing.T) {
 			w.Write([]byte(`{"id":"task-1"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/openapi/v2/tasks/task-1":
 			polls++
-			if polls == 1 {
-				w.Write([]byte(`{"id":"task-1","status":"IN_PROGRESS"}`))
+			switch polls {
+			case 1:
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			case 2:
+				w.Write([]byte(`{"id":"task-1","status":"IN_PROGRESS","progress":45}`))
 				return
 			}
 			w.Write([]byte(`{"id":"task-1","status":"SUCCEEDED","consumed_credits":30,"output":{"model_urls":{"glb":"` +
@@ -65,15 +78,19 @@ func TestMeshyGenerate(t *testing.T) {
 	}))
 	defer server.Close()
 
-	res, err := Meshy{APIKey: "k", BaseURL: server.URL}.Generate(context.Background(), "crate")
+	progress, got := recordProgress()
+	res, err := Meshy{APIKey: "k", BaseURL: server.URL}.Generate(context.Background(), "crate", progress)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(res.GLB) != "glTF fake" || res.Cost != "30 credits" {
-		t.Errorf("got GLB %q cost %q", res.GLB, res.Cost)
+	if string(res.GLB) != "glTF fake" || res.Cost != "30 credits" || res.TaskID != "task-1" {
+		t.Errorf("got GLB %q cost %q task %q", res.GLB, res.Cost, res.TaskID)
 	}
-	if polls != 2 {
-		t.Errorf("polls = %d, want 2", polls)
+	if polls != 3 {
+		t.Errorf("polls = %d, want 3", polls)
+	}
+	if !slices.Contains(*got, "45%") || (*got)[len(*got)-1] != "downloading" {
+		t.Errorf("progress = %v, want 45%% and finally downloading", *got)
 	}
 }
 
@@ -89,8 +106,11 @@ func TestMeshyTaskFailed(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := Meshy{APIKey: "k", BaseURL: server.URL}.Generate(context.Background(), "crate")
+	res, err := Meshy{APIKey: "k", BaseURL: server.URL}.Generate(context.Background(), "crate", noProgress)
 	if err == nil || !strings.Contains(err.Error(), "bad prompt") {
 		t.Fatalf("expected task failure, got %v", err)
+	}
+	if res.TaskID != "task-1" {
+		t.Errorf("TaskID = %q, want task-1", res.TaskID)
 	}
 }

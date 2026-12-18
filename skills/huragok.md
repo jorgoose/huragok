@@ -28,7 +28,7 @@ huragok create "<prompt>" [--providers meshy,tripo] [--out-dir <dir>] [--timeout
 The prompt goes to every selected vendor's text-to-3D API in parallel. Takes ~1-3 minutes total.
 
 - `--providers`: comma-separated vendors to run (`hunyuan`, `meshy`, `tripo`, `rodin`). Default: every vendor whose keys are set. Naming a vendor without its keys is an error.
-- `--out-dir`: where the files go (default `huragok-out`). Files from an earlier run in the same directory are overwritten, so use a fresh directory per asset.
+- `--out-dir`: where the files go (default `huragok-out`). Use one directory per asset. Rerunning the same prompt there merges: vendors that succeed replace their model, vendors that fail keep their earlier model. A different prompt deletes the old models first.
 - `--timeout`: per-vendor time limit (default `10m`).
 
 ## Writing prompts
@@ -49,13 +49,13 @@ Good prompt examples:
 
 In `--out-dir`:
 - `<vendor>.glb`: one model per vendor that succeeded (`hunyuan.glb`, `meshy.glb`, `tripo.glb`, `rodin.glb`)
-- `run.json`: the prompt, start time, and one entry per vendor with `provider`, `status` (`ok` or `failed`), `file`, `seconds`, `cost` (as the vendor reports it; Hunyuan3D reports none) and `error`
+- `run.json`: the prompt, `created_at` (first run of this prompt here), `updated_at` (latest run), and one entry per vendor with `provider`, `status` (`ok`, `failed` or `cancelled`), `file`, `seconds`, `cost` (as the vendor reports it; Hunyuan3D reports none), `task_id` (the vendor's job ID), `error`, and `last_error` (a later failed rerun that kept this `ok` model)
 
 ## Error handling
 
-huragok exits 0 if at least one vendor produced a model, and 1 if every vendor failed or the setup is wrong. Always read `run.json` to see which vendors failed and why.
+huragok exits 0 if at least one vendor in this run produced a model, 1 if every vendor in this run failed or the setup is wrong, and 130 if interrupted. Always read `run.json` to see which vendors failed and why. Transient vendor errors (rate limits, 5xx, network) are retried automatically.
 
-- **One vendor failed** → use the models that succeeded, or rerun just that vendor with `--providers <vendor>`
+- **One vendor failed** → use the models that succeeded, or rerun just that vendor with `--providers <vendor>` and the same `--out-dir`
 - **Prompt too long** (`accepts at most N`) → shorten the prompt, or drop that vendor with `--providers`
 - **Moderation rejection** (e.g. Meshy HTTP 403) → rephrase with the safer terms above and run again
 - **Billing/credit error** (HTTP 402, `insufficient balance`, `API_INSUFFICIENT_FUNDS`, `API_SUBSCRIPTION_PLAN_TOO_LOW`) → tell the user to add credits or upgrade their plan with that vendor

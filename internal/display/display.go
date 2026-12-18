@@ -2,6 +2,8 @@ package display
 
 import (
 	"fmt"
+	"io"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -22,24 +24,32 @@ var (
 	errorStyle   = lipgloss.NewStyle().Bold(true).Foreground(errClr)
 )
 
-// mu keeps lines from concurrently finishing providers from interleaving.
+// mu keeps lines from concurrently finishing providers and the heartbeat from interleaving.
 var mu sync.Mutex
+
+// out is where every line goes; tests swap it with SetOutput.
+var out io.Writer = os.Stdout
+
+// SetOutput redirects all display output to w.
+func SetOutput(w io.Writer) {
+	out = w
+}
 
 // Header prints the huragok banner.
 func Header() {
-	fmt.Println()
-	fmt.Println(titleStyle.Render("  ● HURAGOK — 3D Asset Pipeline"))
-	fmt.Println()
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, titleStyle.Render("  ● HURAGOK — 3D Asset Pipeline"))
+	fmt.Fprintln(out)
 }
 
 // Prompt prints the user's prompt.
 func Prompt(prompt string) {
-	fmt.Printf("  %s  %s\n\n", labelStyle.Render("Prompt:"), prompt)
+	fmt.Fprintf(out, "  %s  %s\n\n", labelStyle.Render("Prompt:"), prompt)
 }
 
 // Started announces the providers that are about to run in parallel.
 func Started(names []string) {
-	fmt.Printf("  %s Generating with %s (in parallel)\n\n", labelStyle.Render("▸"), strings.Join(names, ", "))
+	fmt.Fprintf(out, "  %s Generating with %s (in parallel)\n\n", labelStyle.Render("▸"), strings.Join(names, ", "))
 }
 
 // ProviderDone prints one provider's finished model.
@@ -50,14 +60,30 @@ func ProviderDone(name, path string, sizeMB float64, elapsed time.Duration, cost
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	fmt.Printf("  %s %s  %s %s\n", successStyle.Render("✓"), name, path, dimStyle.Render("("+details+")"))
+	fmt.Fprintf(out, "  %s %s  %s %s\n", successStyle.Render("✓"), name, path, dimStyle.Render("("+details+")"))
 }
 
-// ProviderFailed prints one provider's error.
-func ProviderFailed(name string, err error, elapsed time.Duration) {
+// ProviderFailed prints one provider's error, with the vendor task ID when the job was submitted.
+func ProviderFailed(name string, err error, elapsed time.Duration, taskID string) {
+	details := elapsed.Round(100 * time.Millisecond).String()
+	if taskID != "" {
+		details += ", task " + taskID
+	}
 	mu.Lock()
 	defer mu.Unlock()
-	fmt.Printf("  %s %s %s\n", errorStyle.Render("✗ "+name+" "), err, dimStyle.Render(fmt.Sprintf("(%s)", elapsed.Round(100*time.Millisecond))))
+	fmt.Fprintf(out, "  %s %s %s\n", errorStyle.Render("✗ "+name+" "), err, dimStyle.Render("("+details+")"))
+}
+
+// Heartbeat prints the status of providers still running, e.g. "meshy 45%".
+func Heartbeat(elapsed time.Duration, parts []string) {
+	mu.Lock()
+	defer mu.Unlock()
+	fmt.Fprintln(out, dimStyle.Render(fmt.Sprintf("  … %s: %s", elapsed.Round(time.Second), strings.Join(parts, ", "))))
+}
+
+// Cleared reports models deleted because out-dir held results for a different prompt.
+func Cleared(n int, outDir string) {
+	fmt.Fprintf(out, "  %s Removed %d model(s) from a previous prompt in %s\n", labelStyle.Render("▸"), n, outDir)
 }
 
 // Summary prints how many providers produced a model and where they went.
@@ -66,10 +92,10 @@ func Summary(ok, total int, outDir string) {
 	if ok == 0 {
 		style, mark = errorStyle, "✗"
 	}
-	fmt.Printf("\n  %s %s\n\n", style.Render(fmt.Sprintf("%s %d/%d models →", mark, ok, total)), outDir)
+	fmt.Fprintf(out, "\n  %s %s\n\n", style.Render(fmt.Sprintf("%s %d/%d models →", mark, ok, total)), outDir)
 }
 
 // Error prints an error message.
 func Error(msg string) {
-	fmt.Printf("\n  %s %s\n\n", errorStyle.Render("✗ Error:"), msg)
+	fmt.Fprintf(out, "\n  %s %s\n\n", errorStyle.Render("✗ Error:"), msg)
 }

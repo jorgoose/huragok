@@ -61,10 +61,12 @@ All vendors run at the same time, usually finishing in 1-3 minutes. Models land 
 Flags:
 
 - `--providers meshy,tripo` runs only those vendors (each must have its keys set). Default: every vendor with keys set.
-- `--out-dir <dir>` changes where the files go (default `huragok-out`). Files from an earlier run in the same directory are overwritten.
+- `--out-dir <dir>` changes where the files go (default `huragok-out`). Rerunning the same prompt into the same directory merges into its `run.json`: vendors that succeed replace their earlier model, and a vendor that fails keeps its earlier model and records the failure as `last_error`. A different prompt first deletes the models the old `run.json` lists.
 - `--timeout 15m` changes the per-vendor time limit (default `10m`).
 
-If at least one vendor produces a model, huragok exits 0; vendors that failed are listed in the output and in `run.json`. It exits 1 only when every vendor fails or the setup is wrong (no keys, unknown vendor name).
+If at least one vendor produces a model, huragok exits 0; vendors that failed are listed in the output and in `run.json`, with the vendor's task ID when the job was submitted. It exits 1 only when every vendor in this run fails or the setup is wrong (no keys, unknown vendor name). Ctrl-C cancels the running vendors, still writes `run.json` (status `cancelled`) and exits 130; a second Ctrl-C quits immediately.
+
+While vendors run, a status line every 30 seconds shows each unfinished vendor's progress. Rate limits, server errors and network failures while polling or downloading are retried; job submission is never retried, so a job is never paid for twice.
 
 ### Prompt limits and moderation
 
@@ -121,7 +123,7 @@ The audience sees:
 
 ### If something goes wrong
 
-- **One vendor fails** — the others still finish and huragok still exits 0; the error is printed and saved in `run.json`. Rerun just that vendor with `--providers <vendor>`.
+- **One vendor fails** — the others still finish and huragok still exits 0; the error is printed and saved in `run.json`. Rerun just that vendor with `--providers <vendor>` and the same `--out-dir`; the other models stay.
 - **A vendor rejects the prompt** — that vendor's moderation blocked it or it is over that vendor's length limit (Hunyuan3D 200 characters, Meshy 800, Tripo/Rodin 1024). Rephrase or shorten it and run again.
 - **A vendor times out** — run it again, or raise the limit with `--timeout 15m`
 - **Billing error** (HTTP 402, insufficient balance, `API_INSUFFICIENT_FUNDS`) — add credits on that vendor's site. Meshy API keys need a Pro plan or higher.

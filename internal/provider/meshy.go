@@ -21,6 +21,7 @@ func (Meshy) Name() string { return "meshy" }
 type meshyTask struct {
 	ID        string `json:"id"`
 	Status    string `json:"status"`
+	Progress  int    `json:"progress"` // 0-100
 	TaskError struct {
 		Message string `json:"message"`
 	} `json:"task_error"`
@@ -33,7 +34,7 @@ type meshyTask struct {
 }
 
 // Generate creates a textured text-to-3D task, waits for it, and downloads the GLB.
-func (m Meshy) Generate(ctx context.Context, prompt string) (Result, error) {
+func (m Meshy) Generate(ctx context.Context, prompt string, progress func(string)) (Result, error) {
 	if err := checkPromptLength("meshy", prompt, 800); err != nil {
 		return Result{}, err
 	}
@@ -52,6 +53,7 @@ func (m Meshy) Generate(ctx context.Context, prompt string) (Result, error) {
 	if created.ID == "" {
 		return Result{}, fmt.Errorf("meshy: no task id in response")
 	}
+	taskID := created.ID
 
 	var task meshyTask
 	err := poll(ctx, func() (bool, error) {
@@ -67,16 +69,21 @@ func (m Meshy) Generate(ctx context.Context, prompt string) (Result, error) {
 			return true, nil
 		case "FAILED", "CANCELED":
 			return false, fmt.Errorf("meshy: task %s: %s", task.Status, task.TaskError.Message)
+		case "PENDING":
+			progress("queued")
+		case "IN_PROGRESS":
+			progress(fmt.Sprintf("%d%%", task.Progress))
 		}
 		return false, nil
 	})
 	if err != nil {
-		return Result{}, err
+		return Result{TaskID: taskID}, err
 	}
 
+	progress("downloading")
 	data, err := downloadResult(ctx, task.Output.ModelURLs.GLB)
 	if err != nil {
-		return Result{}, fmt.Errorf("meshy: %w", err)
+		return Result{TaskID: taskID}, fmt.Errorf("meshy: %w", err)
 	}
-	return Result{GLB: data, Cost: fmt.Sprintf("%d credits", task.ConsumedCredits)}, nil
+	return Result{GLB: data, Cost: fmt.Sprintf("%d credits", task.ConsumedCredits), TaskID: taskID}, nil
 }

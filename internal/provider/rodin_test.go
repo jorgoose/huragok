@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -62,12 +63,16 @@ func TestRodinGenerate(t *testing.T) {
 	}))
 	defer server.Close()
 
-	res, err := Rodin{APIKey: "k", BaseURL: server.URL}.Generate(context.Background(), "crate")
+	progress, got := recordProgress()
+	res, err := Rodin{APIKey: "k", BaseURL: server.URL}.Generate(context.Background(), "crate", progress)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(res.GLB) != "glTF fake" || res.Cost != "0.5 credits" {
-		t.Errorf("got GLB %q cost %q", res.GLB, res.Cost)
+	if string(res.GLB) != "glTF fake" || res.Cost != "0.5 credits" || res.TaskID != "u1" {
+		t.Errorf("got GLB %q cost %q task %q", res.GLB, res.Cost, res.TaskID)
+	}
+	if !slices.Contains(*got, "generating") {
+		t.Errorf("progress = %v, want generating", *got)
 	}
 	if polls != 2 {
 		t.Errorf("polls = %d, want 2", polls)
@@ -86,7 +91,7 @@ func TestRodinRejectedWith201(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := Rodin{APIKey: "k", BaseURL: server.URL}.Generate(context.Background(), "crate")
+	_, err := Rodin{APIKey: "k", BaseURL: server.URL}.Generate(context.Background(), "crate", noProgress)
 	if err == nil || !strings.Contains(err.Error(), "API_INSUFFICIENT_FUNDS") {
 		t.Fatalf("expected funds error, got %v", err)
 	}

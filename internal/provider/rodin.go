@@ -48,7 +48,7 @@ type rodinDownloadResponse struct {
 }
 
 // Generate submits a text-only Rodin task, waits for every job, and downloads the GLB.
-func (r Rodin) Generate(ctx context.Context, prompt string) (Result, error) {
+func (r Rodin) Generate(ctx context.Context, prompt string, progress func(string)) (Result, error) {
 	if err := checkPromptLength("rodin", prompt, 1024); err != nil {
 		return Result{}, err
 	}
@@ -88,6 +88,7 @@ func (r Rodin) Generate(ctx context.Context, prompt string) (Result, error) {
 	if submitted.UUID == "" || submitted.Jobs.SubscriptionKey == "" {
 		return Result{}, fmt.Errorf("rodin: incomplete submit response")
 	}
+	taskID := submitted.UUID
 
 	err = poll(ctx, func() (bool, error) {
 		var status rodinStatusResponse
@@ -99,6 +100,7 @@ func (r Rodin) Generate(ctx context.Context, prompt string) (Result, error) {
 			return false, fmt.Errorf("rodin: %s", status.Error)
 		}
 		allDone := len(status.Jobs) > 0
+		generating := false
 		for _, job := range status.Jobs {
 			if job.Status == "Failed" {
 				return false, fmt.Errorf("rodin: generation failed")
@@ -106,20 +108,29 @@ func (r Rodin) Generate(ctx context.Context, prompt string) (Result, error) {
 			if job.Status != "Done" {
 				allDone = false
 			}
+			if job.Status == "Generating" {
+				generating = true
+			}
+		}
+		if generating {
+			progress("generating")
+		} else if !allDone {
+			progress("queued")
 		}
 		return allDone, nil
 	})
 	if err != nil {
-		return Result{}, err
+		return Result{TaskID: taskID}, err
 	}
 
 	// Download URLs expire quickly, so fetch the GLB right away.
+	progress("downloading")
 	var dl rodinDownloadResponse
-	if err := sendJSON(ctx, http.MethodPost, r.BaseURL+"/download", r.APIKey, map[string]string{"task_uuid": submitted.UUID}, &dl); err != nil {
-		return Result{}, fmt.Errorf("rodin: listing downloads: %w", err)
+	if err := sendJSON(ctx, http.MethodPost, r.BaseURL+"/download", r.APIKey, map[string]string{"task_uuid": taskID}, &dl); err != nil {
+		return Result{TaskID: taskID}, fmt.Errorf("rodin: listing downloads: %w", err)
 	}
 	if dl.Error != "" {
-		return Result{}, fmt.Errorf("rodin: %s", dl.Error)
+		return Result{TaskID: taskID}, fmt.Errorf("rodin: %s", dl.Error)
 	}
 	glbURL := ""
 	for _, f := range dl.List {
@@ -129,12 +140,12 @@ func (r Rodin) Generate(ctx context.Context, prompt string) (Result, error) {
 		}
 	}
 	if glbURL == "" {
-		return Result{}, fmt.Errorf("rodin: no GLB in download list")
+		return Result{TaskID: taskID}, fmt.Errorf("rodin: no GLB in download list")
 	}
 
 	data, err := downloadResult(ctx, glbURL)
 	if err != nil {
-		return Result{}, fmt.Errorf("rodin: %w", err)
+		return Result{TaskID: taskID}, fmt.Errorf("rodin: %w", err)
 	}
-	return Result{GLB: data, Cost: fmt.Sprintf("%g credits", submitted.Consumed)}, nil
+	return Result{GLB: data, Cost: fmt.Sprintf("%g credits", submitted.Consumed), TaskID: taskID}, nil
 }

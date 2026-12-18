@@ -17,7 +17,7 @@ type Hunyuan struct {
 func (Hunyuan) Name() string { return "hunyuan" }
 
 // Generate submits prompt to Hunyuan3D Rapid, waits for the job, and downloads the GLB.
-func (h Hunyuan) Generate(ctx context.Context, prompt string) (Result, error) {
+func (h Hunyuan) Generate(ctx context.Context, prompt string, progress func(string)) (Result, error) {
 	if err := checkPromptLength("hunyuan", prompt, 200); err != nil {
 		return Result{}, err
 	}
@@ -45,19 +45,22 @@ func (h Hunyuan) Generate(ctx context.Context, prompt string) (Result, error) {
 		return Result{}, fmt.Errorf("hunyuan: empty job ID")
 	}
 
-	glbURL, err := pollForResult(ctx, client, *response.Response.JobId)
+	jobID := *response.Response.JobId
+
+	glbURL, err := pollForResult(ctx, client, jobID, progress)
 	if err != nil {
-		return Result{}, err
+		return Result{TaskID: jobID}, err
 	}
 
+	progress("downloading")
 	data, err := downloadResult(ctx, glbURL)
 	if err != nil {
-		return Result{}, fmt.Errorf("hunyuan: %w", err)
+		return Result{TaskID: jobID}, fmt.Errorf("hunyuan: %w", err)
 	}
-	return Result{GLB: data}, nil
+	return Result{GLB: data, TaskID: jobID}, nil
 }
 
-func pollForResult(ctx context.Context, client *hunyuan.Client, jobID string) (string, error) {
+func pollForResult(ctx context.Context, client *hunyuan.Client, jobID string, progress func(string)) (string, error) {
 	var glbURL string
 	err := poll(ctx, func() (bool, error) {
 		request := hunyuan.NewQueryHunyuanTo3DRapidJobRequest()
@@ -86,8 +89,12 @@ func pollForResult(ctx context.Context, client *hunyuan.Client, jobID string) (s
 				msg = *resp.Response.ErrorMessage
 			}
 			return false, fmt.Errorf("hunyuan job failed: %s", msg)
+		case "WAIT":
+			progress("queued")
+		case "RUN":
+			progress("running")
 		}
-		return false, nil // WAIT, RUN
+		return false, nil
 	})
 	return glbURL, err
 }

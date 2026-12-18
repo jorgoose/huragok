@@ -1,8 +1,12 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/jorgoose/huragok/internal/create"
@@ -52,8 +56,19 @@ func main() {
 
 	root.AddCommand(createCmd)
 
-	if err := root.Execute(); err != nil {
+	// The first Ctrl-C cancels in-flight work so run.json still gets written; stop() then
+	// restores default handling so a second Ctrl-C kills the process immediately.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-ctx.Done()
+		stop()
+	}()
+
+	if err := root.ExecuteContext(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		if errors.Is(err, create.ErrInterrupted) {
+			os.Exit(130)
+		}
 		os.Exit(1)
 	}
 }

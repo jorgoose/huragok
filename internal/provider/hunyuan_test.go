@@ -60,7 +60,7 @@ func TestDownloadResultCancelled(t *testing.T) {
 
 func TestHunyuanFakeCredentials(t *testing.T) {
 	// Fails at the Tencent API call with fake credentials.
-	_, err := Hunyuan{SecretID: "fake-id", SecretKey: "fake-key"}.Generate(context.Background(), "cargo crate")
+	_, err := Hunyuan{SecretID: "fake-id", SecretKey: "fake-key"}.Generate(context.Background(), "cargo crate", noProgress)
 	if err == nil {
 		t.Fatal("expected error with fake credentials, got nil")
 	}
@@ -68,7 +68,7 @@ func TestHunyuanFakeCredentials(t *testing.T) {
 
 func TestHunyuanPromptTooLong(t *testing.T) {
 	// Rejected before any client is created, so no network call happens.
-	_, err := Hunyuan{SecretID: "fake-id", SecretKey: "fake-key"}.Generate(context.Background(), strings.Repeat("é", 201))
+	_, err := Hunyuan{SecretID: "fake-id", SecretKey: "fake-key"}.Generate(context.Background(), strings.Repeat("é", 201), noProgress)
 	if err == nil || !strings.Contains(err.Error(), "at most 200") {
 		t.Fatalf("expected prompt length error, got %v", err)
 	}
