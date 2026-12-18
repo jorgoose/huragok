@@ -15,6 +15,12 @@ No modeling skills required. No manual steps. One command, one file out.
 
 Named after the <a href="https://www.halopedia.org/Huragok">Huragok</a> (Engineers) from Halo — creatures that fabricate complex objects out of thin air.
 
+## Status
+
+huragok has one command today: `huragok create "<prompt>" [--output <path>]`. It generates a concept image with DALL-E 3 (saved in `.huragok/`, retried up to 3 times on content filter false positives), turns it into a textured mesh with Hunyuan3D, and writes the `.glb` to `--output` (default `output.glb`). It ships with a [Claude Code skill file](skills/huragok.md) for that command.
+
+Everything under [Planned design](#planned-design-not-built-yet) below describes where huragok is headed and isn't built yet: prompt refinement, post-processing, the review UI, run management, `--auto`/`--json`, other providers and the rest of the CLI reference. The full spec is in [PLAN.md](PLAN.md).
+
 ---
 
 ## Quick start
@@ -118,6 +124,10 @@ The audience sees:
 ```
 
 ---
+
+# Planned design (not built yet)
+
+The sections below describe the full design from [PLAN.md](PLAN.md). Only `huragok create` with `--output` exists today; see [Status](#status).
 
 ## Usage scenarios
 
@@ -677,14 +687,15 @@ huragok providers                List available providers and their capabilities
 
 ## Roadmap
 
-- [ ] Core CLI scaffold and configuration system
+- [x] Core CLI scaffold
+- [ ] Configuration system
 - [ ] Prompt refinement stage (OpenAI)
-- [ ] Image generation stage (OpenAI)
-- [ ] 3D generation stage (Hunyuan3D via Tencent API)
+- [x] Image generation stage (OpenAI)
+- [x] 3D generation stage (Hunyuan3D via Tencent API)
 - [ ] Post-processing stage (gltf-transform)
 - [ ] Run management (save, list, resume)
 - [ ] Headless/JSON mode for agent integration
-- [ ] Claude Code skill file
+- [x] Claude Code skill file
 - [ ] Cost tracking and budgets
 - [ ] Review UI (local web dashboard with 3D viewer)
 - [ ] Additional providers (Meshy, Tripo, Stability AI)
