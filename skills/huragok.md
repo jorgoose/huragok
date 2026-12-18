@@ -11,28 +11,33 @@ Use this skill when the user asks to:
 
 ## Prerequisites
 
-The following environment variables must be set:
-- `HURAGOK_OPENAI_KEY` — OpenAI API key (for concept image generation)
-- `HURAGOK_HUNYUAN_SECRET_ID` — Tencent Cloud SecretId
-- `HURAGOK_HUNYUAN_SECRET_KEY` — Tencent Cloud SecretKey
+huragok calls each 3D vendor's own API. Every vendor is optional; set the keys for at least one:
+- Tencent Hunyuan3D Rapid (`hunyuan`): `HURAGOK_HUNYUAN_SECRET_ID` and `HURAGOK_HUNYUAN_SECRET_KEY` (Tencent Cloud SecretId/SecretKey, both required)
+- Meshy (`meshy`): `HURAGOK_MESHY_KEY` (needs a Meshy Pro plan or higher)
+- Tripo (`tripo`): `HURAGOK_TRIPO_KEY`
+- Rodin / Hyper3D (`rodin`): `HURAGOK_RODIN_KEY`
 
-If any are missing, tell the user which ones need to be set.
+If none are set, huragok exits with an error listing them; tell the user which keys to set.
 
 ## Usage
 
 ```bash
-huragok create "<prompt>" --output <path>
+huragok create "<prompt>" [--providers meshy,tripo] [--out-dir <dir>] [--timeout 10m]
 ```
 
-The pipeline runs automatically: text prompt → concept image (OpenAI gpt-image-2.6-flare) → 3D model (Hunyuan3D) → .glb file. Takes ~1-3 minutes total.
+The prompt goes to every selected vendor's text-to-3D API in parallel. Takes ~1-3 minutes total.
+
+- `--providers`: comma-separated vendors to run (`hunyuan`, `meshy`, `tripo`, `rodin`). Default: every vendor whose keys are set. Naming a vendor without its keys is an error.
+- `--out-dir`: where the files go (default `huragok-out`). Files from an earlier run in the same directory are overwritten, so use a fresh directory per asset.
+- `--timeout`: per-vendor time limit (default `10m`).
 
 ## Writing prompts
 
-The prompt is sent to OpenAI's gpt-image-2.6-flare for concept image generation. The tool auto-appends "single object, centered, isolated on plain white background, product photography style, no text" — you do NOT need to add this yourself.
+The prompt is sent as-is to each vendor's text-to-3D model. Describe one object: shape, materials, colors, style, and "game prop" or "game asset".
 
-**Content filter:** OpenAI's moderation may block weapon terms, and huragok does not retry a blocked prompt. You MUST avoid these words in prompts:
-- BLOCKED: pistol, gun, rifle, weapon, shoot, bullet, ammunition
-- USE INSTEAD: sidearm, handgun prop, blaster prop, energy device, handheld prop, game asset
+**Length limits:** Hunyuan3D 200 characters, Meshy 800, Tripo and Rodin 1024. Keep prompts under 200 characters when running all vendors; a vendor whose limit is exceeded fails without being called.
+
+**Moderation:** each vendor runs its own content moderation and may reject a prompt the others accept. Weapon words are the most likely to be rejected; prefer terms like sidearm, blaster prop, energy device, handheld prop, game asset.
 
 Good prompt examples:
 - `"sci-fi sidearm, compact futuristic handgun prop, sleek angular design, matte gray with blue energy accents, game asset"`
@@ -40,29 +45,35 @@ Good prompt examples:
 - `"alien energy blade, glowing plasma edge, ornate hilt, fantasy game prop"`
 - `"military supply container, olive drab, stenciled markings, industrial game prop"`
 
-## Intermediate artifacts
+## Artifacts
 
-The tool creates a `.huragok/` directory in the current working directory containing:
-- `concept.png` — the concept image used for 3D generation
-- `model_raw.glb` — the raw model before copying to --output
+In `--out-dir`:
+- `<vendor>.glb`: one model per vendor that succeeded (`hunyuan.glb`, `meshy.glb`, `tripo.glb`, `rodin.glb`)
+- `run.json`: the prompt, start time, and one entry per vendor with `provider`, `status` (`ok` or `failed`), `file`, `seconds`, `cost` (as the vendor reports it; Hunyuan3D reports none) and `error`
 
 ## Error handling
 
-- **`moderation_blocked` error** → rephrase the prompt using the safe terms above, then run the command again
-- **Billing/credit error** → tell the user to check their OpenAI or Tencent Cloud billing
-- **Timeout** → run the command again, Hunyuan3D occasionally takes longer under load
-- **Invalid GLB** → this should not happen with the Rapid endpoint; if it does, retry
+huragok exits 0 if at least one vendor produced a model, and 1 if every vendor failed or the setup is wrong. Always read `run.json` to see which vendors failed and why.
+
+- **One vendor failed** → use the models that succeeded, or rerun just that vendor with `--providers <vendor>`
+- **Prompt too long** (`accepts at most N`) → shorten the prompt, or drop that vendor with `--providers`
+- **Moderation rejection** (e.g. Meshy HTTP 403) → rephrase with the safer terms above and run again
+- **Billing/credit error** (HTTP 402, `insufficient balance`, `API_INSUFFICIENT_FUNDS`, `API_SUBSCRIPTION_PLAN_TOO_LOW`) → tell the user to add credits or upgrade their plan with that vendor
+- **Timed out** → run again, or raise `--timeout`
 
 ## Example
 
 User: "Make me a sci-fi crate model"
 
 ```bash
-huragok create "futuristic sci-fi cargo crate, metal panels with glowing blue indicators, weathered surface, game prop" --output static/cargo_crate.glb
+huragok create "futuristic sci-fi cargo crate, metal panels with glowing blue indicators, weathered surface, game prop" --out-dir static/cargo_crate
 ```
 
 Then verify the output:
 ```bash
-# Check it's a valid GLB (should start with "glTF")
-xxd static/cargo_crate.glb | head -1
+cat static/cargo_crate/run.json
+# Each successful model should start with "glTF"
+head -c 4 static/cargo_crate/meshy.glb
 ```
+
+Show the user the vendors that succeeded and let them pick which model to keep.

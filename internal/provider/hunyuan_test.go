@@ -4,8 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -59,21 +58,18 @@ func TestDownloadResultCancelled(t *testing.T) {
 	}
 }
 
-func TestGenerateModelFakeCredentials(t *testing.T) {
-	// Create a tiny test image file
-	tmpDir := t.TempDir()
-	imgPath := filepath.Join(tmpDir, "test.png")
-	if err := os.WriteFile(imgPath, []byte("fake-png-data"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	// Fails at the Tencent API call with fake credentials, after reading the image file.
-	_, err := GenerateModel(context.Background(), "fake-id", "fake-key", imgPath, tmpDir)
+func TestHunyuanFakeCredentials(t *testing.T) {
+	// Fails at the Tencent API call with fake credentials.
+	_, err := Hunyuan{SecretID: "fake-id", SecretKey: "fake-key"}.Generate(context.Background(), "cargo crate")
 	if err == nil {
 		t.Fatal("expected error with fake credentials, got nil")
 	}
-	// The error should be from the API call, not from file reading
-	if _, readErr := os.ReadFile(imgPath); readErr != nil {
-		t.Fatal("image file should be readable")
+}
+
+func TestHunyuanPromptTooLong(t *testing.T) {
+	// Rejected before any client is created, so no network call happens.
+	_, err := Hunyuan{SecretID: "fake-id", SecretKey: "fake-key"}.Generate(context.Background(), strings.Repeat("é", 201))
+	if err == nil || !strings.Contains(err.Error(), "at most 200") {
+		t.Fatalf("expected prompt length error, got %v", err)
 	}
 }

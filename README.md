@@ -6,18 +6,25 @@
 
 <p align="center">
   Describe what you want. Get a 3D model back.<br><br>
-  <code>huragok create "sci-fi cargo crate, metal panels, glowing indicators" --output crate.glb</code>
+  <code>huragok create "sci-fi cargo crate, metal panels, glowing indicators"</code>
 </p>
 
-huragok is a CLI tool that turns a text description into a game-ready 3D model in under 3 minutes. It generates a concept image with OpenAI's gpt-image-2.6-flare, then converts that image into a textured 3D mesh (Hunyuan3D) and outputs a .glb file you can drop into any game engine or 3D viewer.
+huragok is a CLI tool that turns a text description into textured 3D models in a few minutes. It sends your prompt to several text-to-3D vendors at once (Tencent Hunyuan3D, Meshy, Tripo and Rodin), calling each vendor's own API directly, and writes one .glb per vendor that you can drop into any game engine or 3D viewer.
 
-No modeling skills required. No manual steps. One command, one file out.
+No modeling skills required. No manual steps. One command, one model per vendor to compare.
 
 Named after the <a href="https://www.halopedia.org/Huragok">Huragok</a> (Engineers) from Halo — creatures that fabricate complex objects out of thin air.
 
 ## Status
 
-huragok has one command today: `huragok create "<prompt>" [--output <path>]`. It generates a concept image with OpenAI's `gpt-image-2.6-flare` (saved as `.huragok/concept.png`), turns it into a textured mesh with Hunyuan3D, and writes the `.glb` to `--output` (default `output.glb`). It ships with a [Claude Code skill file](skills/huragok.md) for that command.
+huragok has one command today: `huragok create "<prompt>" [--providers <list>] [--out-dir <dir>] [--timeout <duration>]`. It sends the prompt to every selected vendor's text-to-3D API in parallel and writes `<out-dir>/<vendor>.glb` for each vendor that succeeds, plus `<out-dir>/run.json` with every vendor's status, time, reported cost and error. It ships with a [Claude Code skill file](skills/huragok.md) for that command.
+
+| Vendor | `--providers` name | Keys | Prompt limit | Default model | Cost per model |
+|---|---|---|---|---|---|
+| Tencent Hunyuan3D Rapid | `hunyuan` | `HURAGOK_HUNYUAN_SECRET_ID` + `HURAGOK_HUNYUAN_SECRET_KEY` | 200 characters | Rapid, PBR | not reported by the API |
+| Meshy | `meshy` | `HURAGOK_MESHY_KEY` (needs Meshy Pro or higher) | 800 characters | `meshy-7.5`, `meshy-7` texture | 30 credits |
+| Tripo | `tripo` | `HURAGOK_TRIPO_KEY` | 1024 characters | `v3.1-20260211` | $0.20 |
+| Rodin (Hyper3D) | `rodin` | `HURAGOK_RODIN_KEY` | 1024 characters | Gen-2.5-Low, PBR | 0.5 credits |
 
 Everything under [Planned design](#planned-design-not-built-yet) below describes where huragok is headed and isn't built yet: prompt refinement, post-processing, the review UI, run management, `--auto`/`--json`, other providers and the rest of the CLI reference. The full spec is in [PLAN.md](PLAN.md).
 
@@ -27,10 +34,14 @@ Everything under [Planned design](#planned-design-not-built-yet) below describes
 
 ### 1. Set environment variables
 
+Every vendor is optional. Set the keys for the vendors you have accounts with; huragok runs all of them by default.
+
 ```bash
-export HURAGOK_OPENAI_KEY="sk-..."
-export HURAGOK_HUNYUAN_SECRET_ID="..."
-export HURAGOK_HUNYUAN_SECRET_KEY="..."
+export HURAGOK_HUNYUAN_SECRET_ID="..."   # Tencent Cloud SecretId
+export HURAGOK_HUNYUAN_SECRET_KEY="..."  # Tencent Cloud SecretKey
+export HURAGOK_MESHY_KEY="..."
+export HURAGOK_TRIPO_KEY="..."
+export HURAGOK_RODIN_KEY="..."
 ```
 
 ### 2. Build
@@ -42,14 +53,22 @@ go build ./cmd/huragok/
 ### 3. Run
 
 ```bash
-./huragok create "futuristic sci-fi cargo crate, metal panels with glowing blue indicators, game prop" --output my_asset.glb
+./huragok create "futuristic sci-fi cargo crate, metal panels with glowing blue indicators, game prop"
 ```
 
-The pipeline runs automatically: concept image (~12s) → 3D model (~1-2 min) → .glb file.
+All vendors run at the same time, usually finishing in 1-3 minutes. Models land in `huragok-out/` as `hunyuan.glb`, `meshy.glb`, `tripo.glb` and `rodin.glb`, next to `run.json`.
 
-### Content filter note
+Flags:
 
-OpenAI's image moderation can block prompts that name weapons, even for game props. huragok asks for OpenAI's less strict `low` moderation and doesn't retry a blocked prompt: it exits with an error asking you to rephrase. "Sidearm", "handgun prop", "blaster prop", "energy device" and "game asset" work better than "pistol", "gun", "rifle" or "weapon".
+- `--providers meshy,tripo` runs only those vendors (each must have its keys set). Default: every vendor with keys set.
+- `--out-dir <dir>` changes where the files go (default `huragok-out`). Files from an earlier run in the same directory are overwritten.
+- `--timeout 15m` changes the per-vendor time limit (default `10m`).
+
+If at least one vendor produces a model, huragok exits 0; vendors that failed are listed in the output and in `run.json`. It exits 1 only when every vendor fails or the setup is wrong (no keys, unknown vendor name).
+
+### Prompt limits and moderation
+
+Keep prompts within the shortest limit of the vendors you run: Hunyuan3D accepts 200 characters, Meshy 800, Tripo and Rodin 1024. A vendor whose limit is exceeded fails right away without being called; the others still run. Each vendor applies its own content moderation and may reject a prompt the others accept; huragok doesn't retry a rejected prompt.
 
 ---
 
@@ -69,7 +88,7 @@ Step-by-step guide for demoing huragok live.
 **Step 1 — kick off the pipeline.** Type the command and hit enter:
 
 ```bash
-./huragok create "sci-fi sidearm, compact futuristic handgun prop, sleek angular design, matte gray with blue energy accents, game asset" --output demo_sidearm.glb
+./huragok create "sci-fi sidearm, compact futuristic handgun prop, matte gray with blue energy accents, game asset" --out-dir demo
 ```
 
 The audience sees:
@@ -78,34 +97,34 @@ The audience sees:
 
   Prompt:  sci-fi sidearm, compact futuristic handgun prop...
 
-  ▸ Generating concept image... done (13.3s)
-    Saved → .huragok\concept.png
+  ▸ Generating with hunyuan, meshy, tripo, rodin (in parallel)
 ```
 
-**Step 2 — talk while Hunyuan3D generates (~1-2 min).** Explain what's happening:
-- "This is huragok — a Go CLI that wraps the full text-to-3D pipeline into one command"
-- "Step 1 just happened — sent the prompt to OpenAI's image model and got a concept image back"
-- "Step 2 is running now — that image was sent to Tencent's Hunyuan3D API which generates a textured 3D mesh from it"
+**Step 2 — talk while the vendors generate (~1-3 min).** Explain what's happening:
+- "This is huragok — a Go CLI that wraps text-to-3D generation into one command"
+- "The prompt just went to four 3D vendors at once — Tencent Hunyuan3D, Meshy, Tripo and Rodin — straight to each vendor's own API"
+- "Each one returns a textured mesh, so we get four takes on the same prop to pick from"
 - "The tool is designed to be called by AI coding agents — Claude Code can invoke it as a skill to generate game assets on the fly"
 - "Built in Go for instant startup and single-binary distribution"
 
-**Step 3 — model lands.** Terminal shows completion:
+**Step 3 — models land.** Each vendor prints a line as it finishes:
 ```
-  ▸ Generating 3D model via Hunyuan3D... done (1m5s)
-    Raw model: 10.3 MB
+  ✓ tripo  demo/tripo.glb (6.8 MB, 48.2s, $0.20)
+  ✓ hunyuan  demo/hunyuan.glb (10.3 MB, 1m5s)
+  ✓ rodin  demo/rodin.glb (4.1 MB, 1m21s, 0.5 credits)
+  ✓ meshy  demo/meshy.glb (12.6 MB, 2m3s, 30 credits)
 
-  ✓ Output → demo_sidearm.glb (10.3 MB)
+  ✓ 4/4 models → /home/you/huragok/demo
 ```
 
-**Step 4 — show the result.** Drag `demo_sidearm.glb` into the glTF Viewer browser tab. Rotate the model, zoom in, show the textures.
-
-**Step 5 (optional) — show the concept image.** Open `.huragok/concept.png` to show the intermediate concept image that produced the 3D model.
+**Step 4 — show the results.** Drag the `.glb` files from `demo/` into the glTF Viewer browser tab one at a time. Rotate each model, zoom in, compare the textures. `demo/run.json` has every vendor's time and cost.
 
 ### If something goes wrong
 
-- **Content filter blocks the prompt** — rephrase using safer terms (see content filter note above) and run it again
-- **Hunyuan3D times out** — run it again
-- **Billing error** — check that API credits exist on both OpenAI and Tencent Cloud
+- **One vendor fails** — the others still finish and huragok still exits 0; the error is printed and saved in `run.json`. Rerun just that vendor with `--providers <vendor>`.
+- **A vendor rejects the prompt** — that vendor's moderation blocked it or it is over that vendor's length limit (Hunyuan3D 200 characters, Meshy 800, Tripo/Rodin 1024). Rephrase or shorten it and run again.
+- **A vendor times out** — run it again, or raise the limit with `--timeout 15m`
+- **Billing error** (HTTP 402, insufficient balance, `API_INSUFFICIENT_FUNDS`) — add credits on that vendor's site. Meshy API keys need a Pro plan or higher.
 
 ### Alternative demo prompts
 
@@ -127,7 +146,7 @@ The audience sees:
 
 # Planned design (not built yet)
 
-The sections below describe the full design from [PLAN.md](PLAN.md). Only `huragok create` with `--output` exists today; see [Status](#status).
+The sections below describe the full design from [PLAN.md](PLAN.md). Only `huragok create` with `--providers`, `--out-dir` and `--timeout` exists today; see [Status](#status).
 
 ## Usage scenarios
 

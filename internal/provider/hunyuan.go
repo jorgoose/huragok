@@ -2,141 +2,92 @@ package provider
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
-	"io"
-	"net/http"
-	"os"
-	"path/filepath"
-	"time"
 
 	"github.com/tencentcloud/tencentcloud-sdk-go-intl-en/tencentcloud/common"
 	"github.com/tencentcloud/tencentcloud-sdk-go-intl-en/tencentcloud/common/profile"
 	hunyuan "github.com/tencentcloud/tencentcloud-sdk-go-intl-en/tencentcloud/hunyuan/v20230901"
 )
 
-// GenerateModel sends the image at imagePath to Hunyuan3D Rapid via Tencent Cloud (as base64) and returns the path to the generated .glb file.
-func GenerateModel(ctx context.Context, secretID, secretKey, imagePath, outDir string) (string, error) {
-	// Create Tencent Cloud client — hunyuan service, international endpoint, ap-singapore region
-	credential := common.NewCredential(secretID, secretKey)
+// Hunyuan generates models with Tencent Hunyuan3D Rapid text-to-3D.
+type Hunyuan struct {
+	SecretID, SecretKey string
+}
+
+func (Hunyuan) Name() string { return "hunyuan" }
+
+// Generate submits prompt to Hunyuan3D Rapid, waits for the job, and downloads the GLB.
+func (h Hunyuan) Generate(ctx context.Context, prompt string) (Result, error) {
+	if err := checkPromptLength("hunyuan", prompt, 200); err != nil {
+		return Result{}, err
+	}
+
+	// International endpoint, ap-singapore region.
+	credential := common.NewCredential(h.SecretID, h.SecretKey)
 	cpf := profile.NewClientProfile()
 	cpf.HttpProfile.Endpoint = "hunyuan.intl.tencentcloudapi.com"
 
 	client, err := hunyuan.NewClient(credential, "ap-singapore", cpf)
 	if err != nil {
-		return "", fmt.Errorf("creating hunyuan client: %w", err)
+		return Result{}, fmt.Errorf("hunyuan: creating client: %w", err)
 	}
 
-	// Submit the 3D generation job (Rapid — supports GLB output directly)
 	request := hunyuan.NewSubmitHunyuanTo3DRapidJobRequest()
-	imgData, err := os.ReadFile(imagePath)
-	if err != nil {
-		return "", fmt.Errorf("reading image %s: %w", imagePath, err)
-	}
-	request.ImageBase64 = common.StringPtr(base64.StdEncoding.EncodeToString(imgData))
+	request.Prompt = common.StringPtr(prompt)
 	request.ResultFormat = common.StringPtr("GLB")
 	request.EnablePBR = common.BoolPtr(true)
 
 	response, err := client.SubmitHunyuanTo3DRapidJobWithContext(ctx, request)
 	if err != nil {
-		return "", fmt.Errorf("submitting hunyuan3d job: %w", err)
+		return Result{}, fmt.Errorf("hunyuan: submitting job: %w", err)
 	}
-
 	if response.Response == nil || response.Response.JobId == nil || *response.Response.JobId == "" {
-		return "", fmt.Errorf("hunyuan3d returned empty job ID")
+		return Result{}, fmt.Errorf("hunyuan: empty job ID")
 	}
 
-	jobID := *response.Response.JobId
-
-	// Poll for completion
-	glbURL, err := pollForResult(ctx, client, jobID)
+	glbURL, err := pollForResult(ctx, client, *response.Response.JobId)
 	if err != nil {
-		return "", err
+		return Result{}, err
 	}
 
-	// Download the .glb file
 	data, err := downloadResult(ctx, glbURL)
 	if err != nil {
-		return "", err
+		return Result{}, fmt.Errorf("hunyuan: %w", err)
 	}
-
-	outPath := filepath.Join(outDir, "model_raw.glb")
-	if err := os.WriteFile(outPath, data, 0644); err != nil {
-		return "", fmt.Errorf("writing model: %w", err)
-	}
-
-	return outPath, nil
+	return Result{GLB: data}, nil
 }
 
 func pollForResult(ctx context.Context, client *hunyuan.Client, jobID string) (string, error) {
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
+	var glbURL string
+	err := poll(ctx, func() (bool, error) {
+		request := hunyuan.NewQueryHunyuanTo3DRapidJobRequest()
+		request.JobId = common.StringPtr(jobID)
 
-	timeout := time.After(5 * time.Minute)
-
-	for {
-		select {
-		case <-ctx.Done():
-			return "", fmt.Errorf("cancelled")
-		case <-timeout:
-			return "", fmt.Errorf("hunyuan3d job timed out after 5 minutes")
-		case <-ticker.C:
-			request := hunyuan.NewQueryHunyuanTo3DRapidJobRequest()
-			request.JobId = common.StringPtr(jobID)
-
-			resp, err := client.QueryHunyuanTo3DRapidJobWithContext(ctx, request)
-			if err != nil {
-				return "", fmt.Errorf("polling hunyuan3d job: %w", err)
-			}
-
-			if resp.Response == nil || resp.Response.Status == nil {
-				continue
-			}
-
-			switch *resp.Response.Status {
-			case "DONE":
-				for _, f := range resp.Response.ResultFile3Ds {
-					if f.Url != nil && *f.Url != "" {
-						return *f.Url, nil
-					}
-				}
-				return "", fmt.Errorf("hunyuan3d job completed but no result files returned")
-
-			case "FAIL":
-				errMsg := "unknown error"
-				if resp.Response.ErrorMessage != nil {
-					errMsg = *resp.Response.ErrorMessage
-				}
-				return "", fmt.Errorf("hunyuan3d job failed: %s", errMsg)
-
-			case "WAIT", "RUN":
-				// Still processing
-			}
+		resp, err := client.QueryHunyuanTo3DRapidJobWithContext(ctx, request)
+		if err != nil {
+			return false, fmt.Errorf("hunyuan: polling job: %w", err)
 		}
-	}
-}
+		if resp.Response == nil || resp.Response.Status == nil {
+			return false, nil
+		}
 
-func downloadResult(ctx context.Context, url string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return nil, fmt.Errorf("creating download request: %w", err)
-	}
-
-	client := &http.Client{Timeout: 2 * time.Minute}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("downloading model: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("downloading model: HTTP %d", resp.StatusCode)
-	}
-
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("reading model data: %w", err)
-	}
-
-	return data, nil
+		switch *resp.Response.Status {
+		case "DONE":
+			for _, f := range resp.Response.ResultFile3Ds {
+				if f.Url != nil && *f.Url != "" {
+					glbURL = *f.Url
+					return true, nil
+				}
+			}
+			return false, fmt.Errorf("hunyuan job finished without a model URL")
+		case "FAIL":
+			msg := "unknown error"
+			if resp.Response.ErrorMessage != nil && *resp.Response.ErrorMessage != "" {
+				msg = *resp.Response.ErrorMessage
+			}
+			return false, fmt.Errorf("hunyuan job failed: %s", msg)
+		}
+		return false, nil // WAIT, RUN
+	})
+	return glbURL, err
 }

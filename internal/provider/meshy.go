@@ -1,0 +1,82 @@
+package provider
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+)
+
+// Meshy generates models with Meshy's text-to-3D API.
+type Meshy struct {
+	APIKey, BaseURL string
+}
+
+// NewMeshy returns a Meshy provider for the production API.
+func NewMeshy(apiKey string) Meshy {
+	return Meshy{APIKey: apiKey, BaseURL: "https://api.meshy.ai"}
+}
+
+func (Meshy) Name() string { return "meshy" }
+
+type meshyTask struct {
+	ID        string `json:"id"`
+	Status    string `json:"status"`
+	TaskError struct {
+		Message string `json:"message"`
+	} `json:"task_error"`
+	ConsumedCredits int `json:"consumed_credits"`
+	Output          struct {
+		ModelURLs struct {
+			GLB string `json:"glb"`
+		} `json:"model_urls"`
+	} `json:"output"`
+}
+
+// Generate creates a textured text-to-3D task, waits for it, and downloads the GLB.
+func (m Meshy) Generate(ctx context.Context, prompt string) (Result, error) {
+	if err := checkPromptLength("meshy", prompt, 800); err != nil {
+		return Result{}, err
+	}
+
+	body := map[string]any{
+		"prompt":         prompt,
+		"ai_model":       "meshy-7.5",
+		"should_texture": true,
+		"texture_model":  "meshy-7",
+		"target_formats": []string{"glb"},
+	}
+	var created meshyTask
+	if err := sendJSON(ctx, http.MethodPost, m.BaseURL+"/openapi/v2/text-to-3d", m.APIKey, body, &created); err != nil {
+		return Result{}, fmt.Errorf("meshy: creating task: %w", err)
+	}
+	if created.ID == "" {
+		return Result{}, fmt.Errorf("meshy: no task id in response")
+	}
+
+	var task meshyTask
+	err := poll(ctx, func() (bool, error) {
+		task = meshyTask{}
+		if err := sendJSON(ctx, http.MethodGet, m.BaseURL+"/openapi/v2/tasks/"+created.ID, m.APIKey, nil, &task); err != nil {
+			return false, fmt.Errorf("meshy: polling task: %w", err)
+		}
+		switch task.Status {
+		case "SUCCEEDED":
+			if task.Output.ModelURLs.GLB == "" {
+				return false, fmt.Errorf("meshy: task succeeded without a GLB URL")
+			}
+			return true, nil
+		case "FAILED", "CANCELED":
+			return false, fmt.Errorf("meshy: task %s: %s", task.Status, task.TaskError.Message)
+		}
+		return false, nil
+	})
+	if err != nil {
+		return Result{}, err
+	}
+
+	data, err := downloadResult(ctx, task.Output.ModelURLs.GLB)
+	if err != nil {
+		return Result{}, fmt.Errorf("meshy: %w", err)
+	}
+	return Result{GLB: data, Cost: fmt.Sprintf("%d credits", task.ConsumedCredits)}, nil
+}

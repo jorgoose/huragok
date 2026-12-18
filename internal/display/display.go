@@ -2,6 +2,8 @@ package display
 
 import (
 	"fmt"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
@@ -20,6 +22,9 @@ var (
 	errorStyle   = lipgloss.NewStyle().Bold(true).Foreground(errClr)
 )
 
+// mu keeps lines from concurrently finishing providers from interleaving.
+var mu sync.Mutex
+
 // Header prints the huragok banner.
 func Header() {
 	fmt.Println()
@@ -32,31 +37,36 @@ func Prompt(prompt string) {
 	fmt.Printf("  %s  %s\n\n", labelStyle.Render("Prompt:"), prompt)
 }
 
-// StageStart prints a stage starting message and returns the start time.
-func StageStart(msg string) time.Time {
-	fmt.Printf("  %s %s", labelStyle.Render("▸"), msg)
-	return time.Now()
+// Started announces the providers that are about to run in parallel.
+func Started(names []string) {
+	fmt.Printf("  %s Generating with %s (in parallel)\n\n", labelStyle.Render("▸"), strings.Join(names, ", "))
 }
 
-// StageDone prints completion with elapsed time.
-func StageDone(start time.Time) {
-	elapsed := time.Since(start).Round(100 * time.Millisecond)
-	fmt.Printf(" %s %s\n", successStyle.Render("done"), dimStyle.Render(fmt.Sprintf("(%s)", elapsed)))
+// ProviderDone prints one provider's finished model.
+func ProviderDone(name, path string, sizeMB float64, elapsed time.Duration, cost string) {
+	details := fmt.Sprintf("%.1f MB, %s", sizeMB, elapsed.Round(100*time.Millisecond))
+	if cost != "" {
+		details += ", " + cost
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	fmt.Printf("  %s %s  %s %s\n", successStyle.Render("✓"), name, path, dimStyle.Render("("+details+")"))
 }
 
-// StageInfo prints an indented info line.
-func StageInfo(msg string) {
-	fmt.Printf("    %s\n", dimStyle.Render(msg))
+// ProviderFailed prints one provider's error.
+func ProviderFailed(name string, err error, elapsed time.Duration) {
+	mu.Lock()
+	defer mu.Unlock()
+	fmt.Printf("  %s %s %s\n", errorStyle.Render("✗ "+name+" "), err, dimStyle.Render(fmt.Sprintf("(%s)", elapsed.Round(100*time.Millisecond))))
 }
 
-// Success prints the final success message.
-func Success(path string, sizeMB float64) {
-	fmt.Println()
-	fmt.Printf("  %s %s %s\n\n",
-		successStyle.Render("✓ Output →"),
-		path,
-		dimStyle.Render(fmt.Sprintf("(%.1f MB)", sizeMB)),
-	)
+// Summary prints how many providers produced a model and where they went.
+func Summary(ok, total int, outDir string) {
+	style, mark := successStyle, "✓"
+	if ok == 0 {
+		style, mark = errorStyle, "✗"
+	}
+	fmt.Printf("\n  %s %s\n\n", style.Render(fmt.Sprintf("%s %d/%d models →", mark, ok, total)), outDir)
 }
 
 // Error prints an error message.

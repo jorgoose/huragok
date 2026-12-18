@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/jorgoose/huragok/internal/create"
 	"github.com/spf13/cobra"
@@ -20,18 +21,30 @@ func main() {
 		Short: "Generate a 3D model from a text description",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			output, err := cmd.Flags().GetString("output")
+			providers, err := cmd.Flags().GetStringSlice("providers")
 			if err != nil {
-				return fmt.Errorf("reading --output flag: %w", err)
+				return fmt.Errorf("reading --providers flag: %w", err)
 			}
-			if output == "" {
-				output = "output.glb"
+			outDir, err := cmd.Flags().GetString("out-dir")
+			if err != nil {
+				return fmt.Errorf("reading --out-dir flag: %w", err)
 			}
-			return create.Run(cmd.Context(), args[0], output)
+			timeout, err := cmd.Flags().GetDuration("timeout")
+			if err != nil {
+				return fmt.Errorf("reading --timeout flag: %w", err)
+			}
+			return create.Run(cmd.Context(), create.Options{
+				Prompt:    args[0],
+				OutDir:    outDir,
+				Providers: providers,
+				Timeout:   timeout,
+			})
 		},
 	}
 
-	createCmd.Flags().StringP("output", "o", "", "output path for the generated .glb file")
+	createCmd.Flags().StringSlice("providers", nil, "comma-separated vendors to run (hunyuan, meshy, tripo, rodin); default: every vendor with keys set")
+	createCmd.Flags().String("out-dir", "huragok-out", "directory for <vendor>.glb files and run.json")
+	createCmd.Flags().Duration("timeout", 10*time.Minute, "per-vendor time limit")
 
 	root.AddCommand(createCmd)
 
