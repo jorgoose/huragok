@@ -14,6 +14,8 @@ func main() {
 		Use:   "huragok",
 		Short: "AI-powered 3D asset generation",
 		Long:  "huragok wraps the workflow of going from a text description to a game-ready 3D model into a single CLI pipeline.",
+		// main prints the error once; cobra would print it again.
+		SilenceErrors: true,
 	}
 
 	createCmd := &cobra.Command{
@@ -21,6 +23,8 @@ func main() {
 		Short: "Generate a 3D model from a text description",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// Arguments and flags parsed fine, so a failure from here on is not a usage problem.
+			cmd.SilenceUsage = true
 			providers, err := cmd.Flags().GetStringSlice("providers")
 			if err != nil {
 				return fmt.Errorf("reading --providers flag: %w", err)
