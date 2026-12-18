@@ -9,7 +9,7 @@
   <code>huragok create "sci-fi cargo crate, metal panels, glowing indicators" --output crate.glb</code>
 </p>
 
-huragok is a CLI tool that turns a text description into a game-ready 3D model in under 3 minutes. It generates a concept image using AI (DALL-E 3), then converts that image into a textured 3D mesh (Hunyuan3D) and outputs a .glb file you can drop into any game engine or 3D viewer.
+huragok is a CLI tool that turns a text description into a game-ready 3D model in under 3 minutes. It generates a concept image with OpenAI's gpt-image-2.6-flare, then converts that image into a textured 3D mesh (Hunyuan3D) and outputs a .glb file you can drop into any game engine or 3D viewer.
 
 No modeling skills required. No manual steps. One command, one file out.
 
@@ -17,7 +17,7 @@ Named after the <a href="https://www.halopedia.org/Huragok">Huragok</a> (Enginee
 
 ## Status
 
-huragok has one command today: `huragok create "<prompt>" [--output <path>]`. It generates a concept image with DALL-E 3 (saved in `.huragok/`, retried up to 3 times on content filter false positives), turns it into a textured mesh with Hunyuan3D, and writes the `.glb` to `--output` (default `output.glb`). It ships with a [Claude Code skill file](skills/huragok.md) for that command.
+huragok has one command today: `huragok create "<prompt>" [--output <path>]`. It generates a concept image with OpenAI's `gpt-image-2.6-flare` (saved as `.huragok/concept.png`), turns it into a textured mesh with Hunyuan3D, and writes the `.glb` to `--output` (default `output.glb`). It ships with a [Claude Code skill file](skills/huragok.md) for that command.
 
 Everything under [Planned design](#planned-design-not-built-yet) below describes where huragok is headed and isn't built yet: prompt refinement, post-processing, the review UI, run management, `--auto`/`--json`, other providers and the rest of the CLI reference. The full spec is in [PLAN.md](PLAN.md).
 
@@ -49,7 +49,7 @@ The pipeline runs automatically: concept image (~12s) → 3D model (~1-2 min) �
 
 ### Content filter note
 
-OpenAI's DALL-E 3 blocks certain terms. Avoid: "pistol", "gun", "rifle", "weapon". Use instead: "sidearm", "handgun prop", "blaster prop", "energy device", "game asset". The tool retries automatically up to 3 times on content filter false positives.
+OpenAI's image moderation can block prompts that name weapons, even for game props. huragok asks for OpenAI's less strict `low` moderation and doesn't retry a blocked prompt: it exits with an error asking you to rephrase. "Sidearm", "handgun prop", "blaster prop", "energy device" and "game asset" work better than "pistol", "gun", "rifle" or "weapon".
 
 ---
 
@@ -84,7 +84,7 @@ The audience sees:
 
 **Step 2 — talk while Hunyuan3D generates (~1-2 min).** Explain what's happening:
 - "This is huragok — a Go CLI that wraps the full text-to-3D pipeline into one command"
-- "Step 1 just happened — sent the prompt to DALL-E 3 and got a concept image back"
+- "Step 1 just happened — sent the prompt to OpenAI's image model and got a concept image back"
 - "Step 2 is running now — that image was sent to Tencent's Hunyuan3D API which generates a textured 3D mesh from it"
 - "The tool is designed to be called by AI coding agents — Claude Code can invoke it as a skill to generate game assets on the fly"
 - "Built in Go for instant startup and single-binary distribution"
@@ -99,11 +99,11 @@ The audience sees:
 
 **Step 4 — show the result.** Drag `demo_sidearm.glb` into the glTF Viewer browser tab. Rotate the model, zoom in, show the textures.
 
-**Step 5 (optional) — show the concept image.** Open `.huragok/concept.png` to show the intermediate DALL-E 3 image that produced the 3D model.
+**Step 5 (optional) — show the concept image.** Open `.huragok/concept.png` to show the intermediate concept image that produced the 3D model.
 
 ### If something goes wrong
 
-- **Content filter blocks the prompt** — the tool auto-retries up to 3 times. If all fail, rephrase using safer terms (see content filter note above)
+- **Content filter blocks the prompt** — rephrase using safer terms (see content filter note above) and run it again
 - **Hunyuan3D times out** — run it again
 - **Billing error** — check that API credits exist on both OpenAI and Tencent Cloud
 
@@ -384,7 +384,7 @@ An important nuance: generating separate images from separate prompts produces i
 
 huragok handles this automatically based on the selected mode and available providers.
 
-**Provider options:** OpenAI (DALL-E / gpt-image-1), Stability AI, or manual upload.
+**Provider options:** OpenAI (gpt-image-2.6-flare), Stability AI, or manual upload.
 
 ### Stage 3: 3D model generation
 

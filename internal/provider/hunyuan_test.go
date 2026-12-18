@@ -59,7 +59,7 @@ func TestDownloadResultCancelled(t *testing.T) {
 	}
 }
 
-func TestGenerateModelFallbackToBase64(t *testing.T) {
+func TestGenerateModelFakeCredentials(t *testing.T) {
 	// Create a tiny test image file
 	tmpDir := t.TempDir()
 	imgPath := filepath.Join(tmpDir, "test.png")
@@ -67,9 +67,8 @@ func TestGenerateModelFallbackToBase64(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// This will fail at the API call (no valid credentials), but we can verify
-	// that the function attempts base64 encoding when no URL is provided
-	_, err := GenerateModel(context.Background(), "fake-id", "fake-key", imgPath, "", tmpDir)
+	// Fails at the Tencent API call with fake credentials, after reading the image file.
+	_, err := GenerateModel(context.Background(), "fake-id", "fake-key", imgPath, tmpDir)
 	if err == nil {
 		t.Fatal("expected error with fake credentials, got nil")
 	}

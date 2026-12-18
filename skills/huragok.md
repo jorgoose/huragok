@@ -24,13 +24,13 @@ If any are missing, tell the user which ones need to be set.
 huragok create "<prompt>" --output <path>
 ```
 
-The pipeline runs automatically: text prompt → concept image (DALL-E 3) → 3D model (Hunyuan3D) → .glb file. Takes ~1-3 minutes total.
+The pipeline runs automatically: text prompt → concept image (OpenAI gpt-image-2.6-flare) → 3D model (Hunyuan3D) → .glb file. Takes ~1-3 minutes total.
 
 ## Writing prompts
 
-The prompt is sent to OpenAI DALL-E 3 for concept image generation. The tool auto-appends "single object, centered, isolated on plain white background, product photography style, no text" — you do NOT need to add this yourself.
+The prompt is sent to OpenAI's gpt-image-2.6-flare for concept image generation. The tool auto-appends "single object, centered, isolated on plain white background, product photography style, no text" — you do NOT need to add this yourself.
 
-**Content filter:** OpenAI blocks certain terms. You MUST avoid these words in prompts:
+**Content filter:** OpenAI's moderation may block weapon terms, and huragok does not retry a blocked prompt. You MUST avoid these words in prompts:
 - BLOCKED: pistol, gun, rifle, weapon, shoot, bullet, ammunition
 - USE INSTEAD: sidearm, handgun prop, blaster prop, energy device, handheld prop, game asset
 
@@ -43,12 +43,12 @@ Good prompt examples:
 ## Intermediate artifacts
 
 The tool creates a `.huragok/` directory in the current working directory containing:
-- `concept.png` — the DALL-E 3 concept image used for 3D generation
+- `concept.png` — the concept image used for 3D generation
 - `model_raw.glb` — the raw model before copying to --output
 
 ## Error handling
 
-- **Content filter error** → rephrase the prompt using the safe terms above
+- **`moderation_blocked` error** → rephrase the prompt using the safe terms above, then run the command again
 - **Billing/credit error** → tell the user to check their OpenAI or Tencent Cloud billing
 - **Timeout** → run the command again, Hunyuan3D occasionally takes longer under load
 - **Invalid GLB** → this should not happen with the Rapid endpoint; if it does, retry

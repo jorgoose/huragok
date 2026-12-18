@@ -15,9 +15,8 @@ import (
 	hunyuan "github.com/tencentcloud/tencentcloud-sdk-go-intl-en/tencentcloud/hunyuan/v20230901"
 )
 
-// GenerateModel sends an image to Hunyuan3D Rapid via Tencent Cloud and returns the path to the generated .glb file.
-// If imageURL is provided, it's used directly (avoids base64 size limits). Otherwise falls back to base64 from imagePath.
-func GenerateModel(ctx context.Context, secretID, secretKey, imagePath, imageURL, outDir string) (string, error) {
+// GenerateModel sends the image at imagePath to Hunyuan3D Rapid via Tencent Cloud (as base64) and returns the path to the generated .glb file.
+func GenerateModel(ctx context.Context, secretID, secretKey, imagePath, outDir string) (string, error) {
 	// Create Tencent Cloud client — hunyuan service, international endpoint, ap-singapore region
 	credential := common.NewCredential(secretID, secretKey)
 	cpf := profile.NewClientProfile()
@@ -30,15 +29,11 @@ func GenerateModel(ctx context.Context, secretID, secretKey, imagePath, imageURL
 
 	// Submit the 3D generation job (Rapid — supports GLB output directly)
 	request := hunyuan.NewSubmitHunyuanTo3DRapidJobRequest()
-	if imageURL != "" {
-		request.ImageUrl = common.StringPtr(imageURL)
-	} else {
-		imgData, err := os.ReadFile(imagePath)
-		if err != nil {
-			return "", fmt.Errorf("reading image %s: %w", imagePath, err)
-		}
-		request.ImageBase64 = common.StringPtr(base64.StdEncoding.EncodeToString(imgData))
+	imgData, err := os.ReadFile(imagePath)
+	if err != nil {
+		return "", fmt.Errorf("reading image %s: %w", imagePath, err)
 	}
+	request.ImageBase64 = common.StringPtr(base64.StdEncoding.EncodeToString(imgData))
 	request.ResultFormat = common.StringPtr("GLB")
 	request.EnablePBR = common.BoolPtr(true)
 
