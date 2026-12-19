@@ -251,7 +251,8 @@ func (f *Fal) uploadOnce(ctx context.Context, img Image) (string, error) {
 			return err
 		}
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Fal-Object-Lifecycle-Preference", `{"expiration_duration_seconds": 86400}`)
+		// The storage API takes X-Fal-Object-Lifecycle; "-Preference" is the queue API's header.
+		req.Header.Set("X-Fal-Object-Lifecycle", `{"expiration_duration_seconds": 86400}`)
 		return send(req, "Key "+f.APIKey, &initiated)
 	})
 	if err != nil {

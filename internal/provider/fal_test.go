@@ -61,8 +61,8 @@ func (f *fakeFal) handle(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case path == "/rest/storage/upload/initiate":
 		f.initiate++
-		if r.URL.Query().Get("storage_type") != "fal-cdn-v3" || !strings.Contains(r.Header.Get("X-Fal-Object-Lifecycle-Preference"), "86400") {
-			f.t.Errorf("initiate query %q, lifecycle %q", r.URL.RawQuery, r.Header.Get("X-Fal-Object-Lifecycle-Preference"))
+		if r.URL.Query().Get("storage_type") != "fal-cdn-v3" || !strings.Contains(r.Header.Get("X-Fal-Object-Lifecycle"), "86400") {
+			f.t.Errorf("initiate query %q, lifecycle %q", r.URL.RawQuery, r.Header.Get("X-Fal-Object-Lifecycle"))
 		}
 		var body map[string]string
 		json.NewDecoder(r.Body).Decode(&body)

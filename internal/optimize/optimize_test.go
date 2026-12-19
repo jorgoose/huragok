@@ -12,13 +12,13 @@ import (
 	"github.com/jorgoose/huragok/internal/glb"
 )
 
-// fakeGltfpack puts a gltfpack script first on PATH that copies -i to -o and records its arguments
-// in the returned file.
+// fakeGltfpack puts a gltfpack script first on PATH that copies -i to -o (so it never reduces anything)
+// and appends each call's arguments as a line to the returned file.
 func fakeGltfpack(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	argsFile := filepath.Join(dir, "args")
-	body := "#!/bin/sh\necho \"$@\" > " + argsFile + "\nwhile [ $# -gt 0 ]; do case $1 in -i) in=$2;; -o) out=$2;; esac; shift; done\ncp \"$in\" \"$out\"\n"
+	body := "#!/bin/sh\necho \"$@\" >> " + argsFile + "\nwhile [ $# -gt 0 ]; do case $1 in -i) in=$2;; -o) out=$2;; esac; shift; done\ncp \"$in\" \"$out\"\n"
 	if err := os.WriteFile(filepath.Join(dir, "gltfpack"), []byte(body), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -56,8 +56,10 @@ func TestRunCallsGltfpack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(args), "-si 0.5 -noq") {
-		t.Errorf("gltfpack args = %q, want -si 0.5 -noq", args)
+	// The fake leaves 2 triangles above the target of 1, so the normal pass is followed by an aggressive one.
+	calls := strings.Split(strings.TrimSpace(string(args)), "\n")
+	if len(calls) != 2 || !strings.HasSuffix(calls[0], "-si 0.5 -noq") || !strings.HasSuffix(calls[1], "-si 0.5 -noq -sa") {
+		t.Errorf("gltfpack calls = %q, want a -si 0.5 -noq pass, then one with -sa", calls)
 	}
 }
 
