@@ -13,6 +13,12 @@ huragok is a CLI that sends one text prompt or one image to many 3D generation m
 
 Named after the <a href="https://www.halopedia.org/Huragok">Huragok</a> (Engineers) from Halo — creatures that fabricate complex objects out of thin air.
 
+<p align="center">
+  <img src=".github/compare.png" alt="huragok view: the huragok logo turned into 3D by Tripo, TRELLIS.2, Rodin and Tripo H3.1 side by side, with time, cost, triangles and size under each" />
+</p>
+
+That's `huragok view` after sending the logo to four models: direct Tripo, then TRELLIS.2, Rodin and Tripo H3.1 through fal with `--faces 60000 --max-texture 2048`. The three fal models cost about $1.00 together and finished within 105 seconds. TRELLIS.2 lost the colors and detached the terminal, and you only find that out by trying your own input.
+
 ## The logo, in 3D
 
 <p align="center">
@@ -120,7 +126,7 @@ huragok create --from shot.png --faces 60000 --max-texture 2048
 huragok optimize tripo.glb --faces 60000 --max-texture 2048   # an existing file → tripo.opt.glb
 ```
 
-- `--faces N` simplifies each mesh to at most N triangles with [gltfpack](https://github.com/zeux/meshoptimizer) (meshoptimizer), which must be on `PATH`: `npm install -g gltfpack`, or a binary from [meshoptimizer releases](https://github.com/zeux/meshoptimizer/releases). huragok checks for it before any model is paid for.
+- `--faces N` simplifies each mesh to at most N triangles with [gltfpack](https://github.com/zeux/meshoptimizer) (meshoptimizer), which must be on `PATH`: `npm install -g gltfpack`, or a binary from [meshoptimizer releases](https://github.com/zeux/meshoptimizer/releases). huragok checks for it before any model is paid for. When gltfpack's quality-preserving pass stops above N (Rodin's 500k-triangle model stopped at 69.5k of 60k), huragok reruns it in aggressive mode.
 - `--max-texture N` shrinks every texture to at most N pixels per side and re-encodes opaque ones as JPEG; it needs nothing installed.
 - The vendor's original is kept as `<model>.source.glb`; `run.json` lists it as `source_file` with its `source_faces`. If optimizing fails, that model is marked failed and the original stays.
 
