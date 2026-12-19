@@ -92,37 +92,56 @@ type conceptGenerator interface {
 
 // registryEntry is one model huragok can run: a direct vendor (build set) or a fal model (fal set).
 type registryEntry struct {
-	name    string
-	envVars []string
-	build   func(env []string) provider.Provider // direct vendors
-	price   string                               // direct vendors: what the vendor bills, as huragok has seen it
-	fal     *provider.FalModel                   // fal models
+	name      string
+	envVars   []string
+	build     func(env []string) provider.Provider // direct vendors
+	price     string                               // direct vendors: what the vendor bills, as huragok has seen it
+	fal       *provider.FalModel                   // fal models
+	signup    string
+	affiliate bool
 }
 
-const falKeyEnv = "HURAGOK_FAL_KEY"
+const (
+	falKeyEnv     = "HURAGOK_FAL_KEY"
+	hunyuanSignup = "https://console.tencentcloud.com/cam/capi"
+	meshySignup   = "https://www.meshy.ai/api"
+	tripoSignup   = "https://platform.tripo3d.ai/"
+	rodinSignup   = "https://hyper3d.ai/api-dashboard"
+	falSignup     = "https://fal.ai/dashboard/keys"
+)
 
 // registry lists every model in the order huragok runs and reports them: direct vendors, then fal models.
 var registry = append([]registryEntry{
-	{name: "hunyuan", envVars: []string{"HURAGOK_HUNYUAN_SECRET_ID", "HURAGOK_HUNYUAN_SECRET_KEY"}, price: "not reported", build: func(env []string) provider.Provider {
+	{name: "hunyuan", signup: hunyuanSignup, envVars: []string{"HURAGOK_HUNYUAN_SECRET_ID", "HURAGOK_HUNYUAN_SECRET_KEY"}, price: "not reported", build: func(env []string) provider.Provider {
 		return provider.Hunyuan{SecretID: env[0], SecretKey: env[1]}
 	}},
-	{name: "meshy", envVars: []string{"HURAGOK_MESHY_KEY"}, price: "30 credits", build: func(env []string) provider.Provider { return provider.NewMeshy(env[0]) }},
-	{name: "tripo", envVars: []string{"HURAGOK_TRIPO_KEY"}, price: "$0.20 text, $0.30 image", build: func(env []string) provider.Provider { return provider.NewTripo(env[0]) }},
-	{name: "rodin", envVars: []string{"HURAGOK_RODIN_KEY"}, price: "0.5 credits", build: func(env []string) provider.Provider { return provider.NewRodin(env[0]) }},
+	{name: "meshy", signup: meshySignup, envVars: []string{"HURAGOK_MESHY_KEY"}, price: "30 credits", build: func(env []string) provider.Provider { return provider.NewMeshy(env[0]) }},
+	{name: "tripo", signup: tripoSignup, envVars: []string{"HURAGOK_TRIPO_KEY"}, price: "$0.20 text, $0.30 image", build: func(env []string) provider.Provider { return provider.NewTripo(env[0]) }},
+	{name: "rodin", signup: rodinSignup, envVars: []string{"HURAGOK_RODIN_KEY"}, price: "0.5 credits", build: func(env []string) provider.Provider { return provider.NewRodin(env[0]) }},
 }, falEntries()...)
 
 // ModelInfo describes one model for `huragok models`.
 type ModelInfo struct {
-	Name, Via, Keys, Price string
-	KeysSet, Text, Image   bool
-	Default                bool // runs when no --providers are given and its keys are set
+	Name      string `json:"name"`
+	Via       string `json:"via"`
+	Keys      string `json:"keys"`
+	Price     string `json:"price"`
+	KeysSet   bool   `json:"keys_set"`
+	Text      bool   `json:"text"`
+	Image     bool   `json:"image"`
+	Default   bool   `json:"default"` // runs when no --providers are given and its keys are set
+	SignupURL string `json:"signup_url"`
+	Affiliate bool   `json:"affiliate,omitempty"`
 }
 
 // Models lists every model huragok can run, in registry order.
 func Models() []ModelInfo {
-	var out []ModelInfo
+	out := make([]ModelInfo, 0, len(registry))
 	for _, e := range registry {
-		info := ModelInfo{Name: e.name, Keys: strings.Join(e.envVars, " + "), KeysSet: e.lookupEnv() != nil}
+		info := ModelInfo{
+			Name: e.name, Keys: strings.Join(e.envVars, " + "), KeysSet: e.lookupEnv() != nil,
+			SignupURL: e.signup, Affiliate: e.affiliate,
+		}
 		if e.fal == nil {
 			info.Via, info.Price, info.Text, info.Image, info.Default = "direct", e.price, true, true, true
 		} else {
@@ -145,7 +164,7 @@ func Models() []ModelInfo {
 func falEntries() []registryEntry {
 	var entries []registryEntry
 	for _, m := range provider.FalModels() {
-		entries = append(entries, registryEntry{name: m.Name, envVars: []string{falKeyEnv}, fal: &m})
+		entries = append(entries, registryEntry{name: m.Name, signup: falSignup, envVars: []string{falKeyEnv}, fal: &m})
 	}
 	return entries
 }

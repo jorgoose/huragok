@@ -66,6 +66,8 @@ export HURAGOK_RODIN_KEY="..."            # direct Rodin
 export HURAGOK_OPENAI_KEY="..."           # only for --concept
 ```
 
+Get keys: [fal.ai](https://fal.ai/dashboard/keys) · [Tencent Cloud](https://console.tencentcloud.com/cam/capi) · [Meshy](https://www.meshy.ai/api) · [Tripo](https://platform.tripo3d.ai/) · [Rodin](https://hyper3d.ai/api-dashboard) · [OpenAI](https://platform.openai.com/api-keys)
+
 ### 3. Run and compare
 
 ```bash
@@ -96,10 +98,10 @@ Any other fal model that takes `image_url` or `prompt` and returns `model_glb` o
 
 | `--providers` name | Keys | Prompt limit | Model | Cost per model |
 |---|---|---|---|---|
-| `hunyuan` | `HURAGOK_HUNYUAN_SECRET_ID` + `HURAGOK_HUNYUAN_SECRET_KEY` | 200 characters | Hunyuan3D Rapid, PBR | not reported by the API |
-| `meshy` | `HURAGOK_MESHY_KEY` (Meshy Pro or higher) | 800 characters | `meshy-7.5`, `meshy-7` texture | 30 credits |
-| `tripo` | `HURAGOK_TRIPO_KEY` | 1024 characters | `v3.1-20260211` | $0.20 text, $0.30 image |
-| `rodin` | `HURAGOK_RODIN_KEY` | 1024 characters | Gen-2.5-Low, PBR | 0.5 credits |
+| [`hunyuan`](https://console.tencentcloud.com/cam/capi) | `HURAGOK_HUNYUAN_SECRET_ID` + `HURAGOK_HUNYUAN_SECRET_KEY` | 200 characters | Hunyuan3D Rapid, PBR | not reported by the API |
+| [`meshy`](https://www.meshy.ai/api) | `HURAGOK_MESHY_KEY` (Meshy Pro or higher) | 800 characters | `meshy-7.5`, `meshy-7` texture | 30 credits |
+| [`tripo`](https://platform.tripo3d.ai/) | `HURAGOK_TRIPO_KEY` | 1024 characters | `v3.1-20260211` | $0.20 text, $0.30 image |
+| [`rodin`](https://hyper3d.ai/api-dashboard) | `HURAGOK_RODIN_KEY` | 1024 characters | Gen-2.5-Low, PBR | 0.5 credits |
 
 Without `--providers`, huragok runs every direct vendor whose keys are set, plus, when `HURAGOK_FAL_KEY` is set, the fal models marked "Default" that accept your input: about $1.98 per image or $0.98 per prompt. A fal model from a vendor you already reach with a direct key is skipped, so nothing is paid for twice. `--providers fal-meshy,tripo` runs exactly those.
 

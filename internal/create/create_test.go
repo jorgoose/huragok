@@ -655,6 +655,12 @@ func TestModels(t *testing.T) {
 	for _, m := range models {
 		byName[m.Name] = m
 	}
+	if m := byName["fal-trellis2"]; m.SignupURL != falSignup || m.Affiliate {
+		t.Errorf("fal signup: %+v", m)
+	}
+	if m := byName["tripo"]; m.SignupURL != tripoSignup || m.Affiliate {
+		t.Errorf("tripo signup: %+v", m)
+	}
 	if m := byName["fal-trellis2"]; m.Text || !m.Image || !m.KeysSet || m.Via != "fal" || m.Price != "$0.30 image" || !m.Default {
 		t.Errorf("fal-trellis2 = %+v", m)
 	}

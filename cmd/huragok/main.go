@@ -157,7 +157,8 @@ func modelsCommand() *cobra.Command {
 				}
 				return "no"
 			}
-			for _, m := range create.Models() {
+			models := create.Models()
+			for _, m := range models {
 				keys := m.Keys
 				if m.KeysSet {
 					keys += " (set)"
@@ -169,6 +170,29 @@ func modelsCommand() *cobra.Command {
 			}
 			fmt.Println("\nfal prices are list prices from fal.ai on 2026-12-18. Any other fal model that takes image_url or prompt")
 			fmt.Println("and returns model_glb or model_mesh runs as --providers fal:<endpoint>, e.g. fal:tripo3d/h3.1/image-to-3d.")
+
+			fmt.Println("\nGet keys:")
+			links := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+			seen := make(map[string]bool)
+			hasAffiliate := false
+			for _, m := range models {
+				if seen[m.Keys] {
+					continue
+				}
+				seen[m.Keys] = true
+				url := m.SignupURL
+				if m.Affiliate {
+					url += " (affiliate link)"
+					hasAffiliate = true
+				}
+				fmt.Fprintf(links, "  %s\t%s\n", m.Keys, url)
+			}
+			if err := links.Flush(); err != nil {
+				return err
+			}
+			if hasAffiliate {
+				fmt.Println("Affiliate links pay huragok's author a commission if you subscribe through them; your price is the same.")
+			}
 			return nil
 		},
 	}
