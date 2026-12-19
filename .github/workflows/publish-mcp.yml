@@ -1,0 +1,50 @@
+name: Publish MCP bundle
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing GoReleaser release tag (vMAJOR.MINOR.PATCH)
+        required: true
+        type: string
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Bundle released executables
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          gh release download "$TAG" -D dist/release -p checksums.txt -p '*.tar.gz' -p '*.zip'
+          bash mcpb/package.sh "$TAG" dist/release
+      - name: Verify publisher and validate registry metadata
+        run: |
+          curl -fsSLO https://github.com/modelcontextprotocol/registry/releases/download/v1.8.40/mcp-publisher_linux_amd64.tar.gz
+          echo 'aa4fa3c2c7c29013e332b3d965e149ad77433bfb7d1c929236eca6220462b475  mcp-publisher_linux_amd64.tar.gz' | sha256sum -c -
+          tar -xzf mcp-publisher_linux_amd64.tar.gz mcp-publisher
+          ./mcp-publisher validate dist/server.json
+      - name: Attach bundle without replacing published files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fxq huragok.mcpb; then
+            gh release download "$TAG" -D dist/release -p huragok.mcpb
+            cmp dist/huragok.mcpb dist/release/huragok.mcpb
+          else
+            gh release upload "$TAG" dist/huragok.mcpb
+          fi
+      - name: Publish with GitHub Actions identity
+        run: |
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish --skip-existing dist/server.json

@@ -88,6 +88,8 @@ claude mcp add huragok -- huragok mcp
 
 Start the client with your provider keys in its environment. In other MCP clients, use `huragok` as the command and `["mcp"]` as the arguments.
 
+For clients that install MCP bundles, download `huragok.mcpb` from [Releases](https://github.com/jorgoose/huragok/releases) or look for `io.github.jorgoose/huragok` in the [MCP Registry](https://registry.modelcontextprotocol.io/?search=io.github.jorgoose%2Fhuragok). The bundle uses Node.js 18+ to start the included macOS, Windows or Linux binary (x64 or arm64). Configure provider keys in the client for paid generation. Optimizing an existing GLB needs no key. Use absolute paths for local files and output directories.
+
 `list_models` shows which keys are set without revealing them. `generate_3d` **starts a paid run** and returns a `job_id`. Call `get_run` with that ID and `wait_seconds: 50` until the state changes from `running`. `view_run` opens the comparison page; `optimize_glb` works on any local GLB. Job IDs and viewer URLs last until the server stops. The files and `run.json` stay on disk.
 
 ### Claude Code skill
