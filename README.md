@@ -37,6 +37,7 @@ That's the logo at the top of this page, run through `huragok create --from .git
 | `huragok view [out-dir]` | Opens every model of a run side by side in the browser, cameras in sync |
 | `huragok optimize model.glb --faces 60000 --max-texture 2048` | Makes an existing GLB game-ready |
 | `huragok models` | Lists every model, its price, and whether its keys are set |
+| `huragok mcp` | Runs a local MCP server over stdin/stdout for AI agents |
 
 Each run writes `<out-dir>/<model>.glb` for every model that succeeds, `run.json` with every model's status, time, cost, triangle count and error, and `index.html` for `huragok view`. It ships with a [Claude Code skill file](skills/huragok.md).
 
@@ -76,6 +77,18 @@ huragok view crate
 ```
 
 All models run at the same time, usually finishing in 1-3 minutes. A line before they start shows the summed fal list price, e.g. `fal list price ≈ $1.98 for 5 model(s)`.
+
+## Use with an AI agent
+
+Build from a clone for `huragok mcp`. In Claude Code, register the binary on your `PATH`:
+
+```bash
+claude mcp add huragok -- huragok mcp
+```
+
+Start the client with your provider keys in its environment. In other MCP clients, use `huragok` as the command and `["mcp"]` as the arguments.
+
+`list_models` shows which keys are set without revealing them. `generate_3d` **starts a paid run** and returns a `job_id`. Call `get_run` with that ID and `wait_seconds: 50` until the state changes from `running`. `view_run` opens the comparison page; `optimize_glb` works on any local GLB. Job IDs and viewer URLs last until the server stops. The files and `run.json` stay on disk.
 
 ## Models
 

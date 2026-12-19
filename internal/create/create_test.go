@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -36,14 +37,6 @@ func clearProviderEnv(t *testing.T) {
 	for _, k := range providerEnvVars {
 		t.Setenv(k, "")
 	}
-}
-
-func providerNames(ps []provider.Provider) []string {
-	names := make([]string, len(ps))
-	for i, p := range ps {
-		names[i] = p.Name()
-	}
-	return names
 }
 
 func TestSelectProvidersNoKeys(t *testing.T) {
@@ -154,6 +147,23 @@ func readRunFile(t *testing.T, dir string) runFile {
 		t.Fatal(err)
 	}
 	return rf
+}
+
+func TestRunOnStatus(t *testing.T) {
+	var mu sync.Mutex
+	last := make(map[string]string)
+	opts := Options{Prompt: "crate", OutDir: t.TempDir(), Timeout: time.Second, OnStatus: func(model, status string) {
+		mu.Lock()
+		last[model] = status
+		mu.Unlock()
+	}}
+	ps := []provider.Provider{succeeding("a", "glTF a"), failing("b")}
+	if err := run(t.Context(), opts, ps, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if last["a"] != "ok" || last["b"] != "failed" {
+		t.Fatalf("final statuses: %v", last)
+	}
 }
 
 func TestRunPartialFailure(t *testing.T) {

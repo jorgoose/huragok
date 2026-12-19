@@ -42,6 +42,68 @@ func (o Options) Validate() error {
 	return nil
 }
 
+// FileResult describes one optimized file.
+type FileResult struct {
+	Output                          string
+	TrianglesBefore, TrianglesAfter int
+	BytesBefore, BytesAfter         int
+}
+
+// File optimizes the GLB at in and writes it to out, defaulting to <in without ext>.opt.glb.
+// It never overwrites in.
+func File(ctx context.Context, in, out string, o Options) (FileResult, error) {
+	if out == "" {
+		out = strings.TrimSuffix(in, filepath.Ext(in)) + ".opt.glb"
+	}
+	if sameFile(in, out) {
+		return FileResult{}, errors.New("the output must differ from the input; huragok never overwrites it")
+	}
+	data, err := os.ReadFile(in)
+	if err != nil {
+		return FileResult{}, err
+	}
+	before, err := glb.Parse(data)
+	if err != nil {
+		return FileResult{}, fmt.Errorf("%s: %w", in, err)
+	}
+	result, err := Run(ctx, data, o)
+	if err != nil {
+		return FileResult{}, err
+	}
+	after, err := glb.Parse(result)
+	if err != nil {
+		return FileResult{}, err
+	}
+	if err := os.WriteFile(out, result, 0644); err != nil {
+		return FileResult{}, err
+	}
+	return FileResult{
+		Output: out, TrianglesBefore: before.Triangles(), TrianglesAfter: after.Triangles(),
+		BytesBefore: len(data), BytesAfter: len(result),
+	}, nil
+}
+
+func sameFile(in, out string) bool {
+	if mustAbs(in) == mustAbs(out) {
+		return true
+	}
+	// An existing output may be a symlink or hard link to the input.
+	dst, err := os.Stat(out)
+	if err != nil {
+		return false
+	}
+	src, err := os.Stat(in)
+	return err == nil && os.SameFile(src, dst)
+}
+
+func mustAbs(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return p
+	}
+	return abs
+}
+
 // gltfpack is looked up on PATH; tests put a fake there.
 const gltfpack = "gltfpack"
 

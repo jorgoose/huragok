@@ -42,6 +42,34 @@ func trianglesGLB(t *testing.T, n int) []byte {
 	return data
 }
 
+func TestFile(t *testing.T) {
+	dir := t.TempDir()
+	in := filepath.Join(dir, "m.glb")
+	if err := os.WriteFile(in, trianglesGLB(t, 10), 0644); err != nil {
+		t.Fatal(err)
+	}
+	opt := Options{MaxTexture: 64}
+	got, err := File(t.Context(), in, "", opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Output != filepath.Join(dir, "m.opt.glb") || got.TrianglesBefore != 10 || got.TrianglesAfter != 10 {
+		t.Fatalf("result = %+v", got)
+	}
+	if info, err := os.Stat(got.Output); err != nil || info.Size() != int64(got.BytesAfter) {
+		t.Fatalf("output = %v, err = %v", info, err)
+	}
+	alias := filepath.Join(dir, "alias.glb")
+	if err := os.Link(in, alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{in, alias} {
+		if _, err := File(t.Context(), in, out, opt); err == nil || err.Error() != "the output must differ from the input; huragok never overwrites it" {
+			t.Errorf("output %s: %v", out, err)
+		}
+	}
+}
+
 func TestRunCallsGltfpack(t *testing.T) {
 	argsFile := fakeGltfpack(t)
 	data := trianglesGLB(t, 2)

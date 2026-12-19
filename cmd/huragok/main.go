@@ -6,16 +6,15 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
-	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
 
 	"github.com/jorgoose/huragok/internal/create"
-	"github.com/jorgoose/huragok/internal/glb"
+	"github.com/jorgoose/huragok/internal/mcpserver"
 	"github.com/jorgoose/huragok/internal/optimize"
 	"github.com/jorgoose/huragok/internal/view"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/cobra"
 )
 
@@ -27,7 +26,7 @@ func main() {
 		// main prints the error once; cobra would print it again.
 		SilenceErrors: true,
 	}
-	root.AddCommand(createCommand(), viewCommand(), modelsCommand(), optimizeCommand())
+	root.AddCommand(createCommand(), viewCommand(), modelsCommand(), optimizeCommand(), mcpCommand())
 
 	// The first Ctrl-C cancels in-flight work so run.json still gets written; stop() then
 	// restores default handling so a second Ctrl-C kills the process immediately.
@@ -43,6 +42,19 @@ func main() {
 			os.Exit(130)
 		}
 		os.Exit(1)
+	}
+}
+
+func mcpCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "mcp",
+		Short: "Run huragok as an MCP server on stdin/stdout for AI agents",
+		Long:  "Run huragok as an MCP server on stdin/stdout. Add it to Claude Code with: claude mcp add huragok -e HURAGOK_FAL_KEY=... -- huragok mcp",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cmd.SilenceUsage = true
+			return mcpserver.Serve(cmd.Context(), &mcp.StdioTransport{})
+		},
 	}
 }
 
@@ -212,50 +224,20 @@ func optimizeCommand() *cobra.Command {
 			if !opt.Enabled() {
 				return errors.New("give --faces and/or --max-texture")
 			}
-			in := args[0]
 			out, err := cmd.Flags().GetString("output")
 			if err != nil {
 				return fmt.Errorf("reading --output flag: %w", err)
 			}
-			if out == "" {
-				out = strings.TrimSuffix(in, filepath.Ext(in)) + ".opt.glb"
-			}
-			if absIn, _ := filepath.Abs(in); absIn == mustAbs(out) {
-				return errors.New("--output must differ from the input; huragok never overwrites it")
-			}
-			data, err := os.ReadFile(in)
+			result, err := optimize.File(cmd.Context(), args[0], out, opt)
 			if err != nil {
 				return err
 			}
-			before, err := glb.Parse(data)
-			if err != nil {
-				return fmt.Errorf("%s: %w", in, err)
-			}
-			result, err := optimize.Run(cmd.Context(), data, opt)
-			if err != nil {
-				return err
-			}
-			after, err := glb.Parse(result)
-			if err != nil {
-				return err
-			}
-			if err := os.WriteFile(out, result, 0644); err != nil {
-				return err
-			}
-			fmt.Printf("%s: triangles %d → %d, size %.1f MB → %.1f MB\n", out, before.Triangles(), after.Triangles(),
-				float64(len(data))/(1<<20), float64(len(result))/(1<<20))
+			fmt.Printf("%s: triangles %d → %d, size %.1f MB → %.1f MB\n", result.Output, result.TrianglesBefore, result.TrianglesAfter,
+				float64(result.BytesBefore)/(1<<20), float64(result.BytesAfter)/(1<<20))
 			return nil
 		},
 	}
 	addOptimizeFlags(cmd)
 	cmd.Flags().StringP("output", "o", "", "output file (default <in>.opt.glb)")
 	return cmd
-}
-
-func mustAbs(p string) string {
-	abs, err := filepath.Abs(p)
-	if err != nil {
-		return p
-	}
-	return abs
 }

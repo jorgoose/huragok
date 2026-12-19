@@ -31,6 +31,8 @@ type Options struct {
 	Concept   bool          // generate a concept image from Prompt and send that image instead of the prompt
 	ImagePath string        // send this PNG/JPEG to every vendor instead of a prompt (--from)
 	Optimize  optimize.Options
+	// OnStatus receives progress and the final "ok", "failed" or "cancelled" from each model's goroutine.
+	OnStatus func(model, status string)
 }
 
 // ErrInterrupted is returned when the run was cancelled (Ctrl-C) before every vendor finished.
@@ -43,23 +45,40 @@ var heartbeatInterval = 30 * time.Second
 // and writes <vendor>.glb plus run.json to opts.OutDir. Rerunning the same prompt and image into the same
 // directory merges into its run.json; a different prompt or image replaces it.
 func Run(ctx context.Context, opts Options) error {
+	p, err := Prepare(opts)
+	if err != nil {
+		return err
+	}
+	return p.Run(ctx)
+}
+
+// Prepared is a run whose inputs are read and models selected; nothing has been sent or written.
+type Prepared struct {
+	opts      Options
+	providers []provider.Provider
+	from      *provider.Image
+	concept   conceptGenerator
+}
+
+// Prepare validates opts, reads the --from image and selects models without contacting any vendor.
+func Prepare(opts Options) (*Prepared, error) {
 	switch {
 	case opts.Concept && opts.ImagePath != "":
-		return errors.New("--concept and --from can't be combined")
+		return nil, errors.New("--concept and --from can't be combined")
 	case opts.ImagePath != "" && opts.Prompt != "":
-		return errors.New("--from sends only the image; drop the prompt")
+		return nil, errors.New("--from sends only the image; drop the prompt")
 	case opts.ImagePath == "" && opts.Prompt == "":
-		return errors.New("give a prompt, or --from <image>")
+		return nil, errors.New("give a prompt, or --from <image>")
 	}
 	if err := opts.Optimize.Validate(); err != nil {
-		return err
+		return nil, err
 	}
 
 	var concept conceptGenerator
 	if opts.Concept {
 		key := os.Getenv("HURAGOK_OPENAI_KEY")
 		if key == "" {
-			return errors.New("--concept needs HURAGOK_OPENAI_KEY")
+			return nil, errors.New("--concept needs HURAGOK_OPENAI_KEY")
 		}
 		concept = provider.NewOpenAIImage(key)
 	}
@@ -68,20 +87,55 @@ func Run(ctx context.Context, opts Options) error {
 	if opts.ImagePath != "" {
 		data, err := os.ReadFile(opts.ImagePath)
 		if err != nil {
-			return fmt.Errorf("reading --from image: %w", err)
+			return nil, fmt.Errorf("reading --from image: %w", err)
 		}
 		img, err := provider.LoadImage(data)
 		if err != nil {
-			return fmt.Errorf("--from %s: %w", opts.ImagePath, err)
+			return nil, fmt.Errorf("--from %s: %w", opts.ImagePath, err)
 		}
 		from = &img
 	}
 
 	providers, err := selectProviders(opts.Providers, from != nil || concept != nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return run(ctx, opts, providers, from, concept)
+	return &Prepared{opts: opts, providers: providers, from: from, concept: concept}, nil
+}
+
+// Models lists the selected models in run order.
+func (p *Prepared) Models() []string {
+	return providerNames(p.providers)
+}
+
+func providerNames(ps []provider.Provider) []string {
+	names := make([]string, len(ps))
+	for i, p := range ps {
+		names[i] = p.Name()
+	}
+	return names
+}
+
+// Estimate returns the summed list price and the number of models that publish one.
+func (p *Prepared) Estimate() (usd float64, priced int) {
+	return estimate(p.providers, p.from != nil || p.concept != nil)
+}
+
+func estimate(providers []provider.Provider, image bool) (usd float64, priced int) {
+	for _, p := range providers {
+		if pr, ok := p.(provider.Pricer); ok {
+			if price := pr.ListPrice(image); price > 0 {
+				usd += price
+				priced++
+			}
+		}
+	}
+	return usd, priced
+}
+
+// Run generates with every selected model.
+func (p *Prepared) Run(ctx context.Context) error {
+	return run(ctx, p.opts, p.providers, p.from, p.concept)
 }
 
 // conceptGenerator makes the concept image for --concept; tests fake it.
@@ -368,19 +422,9 @@ func run(ctx context.Context, opts Options, providers []provider.Provider, from 
 		in = provider.Input{Image: img}
 	}
 
-	names := make([]string, len(providers))
-	estimate, priced := 0.0, 0
-	for i, p := range providers {
-		names[i] = p.Name()
-		if pr, ok := p.(provider.Pricer); ok {
-			if price := pr.ListPrice(img != nil); price > 0 {
-				estimate += price
-				priced++
-			}
-		}
-	}
-	if priced > 0 {
-		display.Estimate(provider.USD(estimate), priced)
+	names := providerNames(providers)
+	if usd, priced := estimate(providers, img != nil); priced > 0 {
+		display.Estimate(provider.USD(usd), priced)
 	}
 	display.Started(names, img != nil)
 
@@ -426,8 +470,14 @@ func run(ctx context.Context, opts Options, providers []provider.Provider, from 
 				mu.Lock()
 				statuses[i] = s
 				mu.Unlock()
+				if opts.OnStatus != nil {
+					opts.OnStatus(names[i], s)
+				}
 			}
 			outcomes[i] = generateOne(ctx, opts, p, in, progress)
+			if opts.OnStatus != nil {
+				opts.OnStatus(names[i], outcomes[i].Status)
+			}
 			mu.Lock()
 			finished[i] = true
 			mu.Unlock()
