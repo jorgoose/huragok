@@ -446,7 +446,7 @@ huragok is developed on Windows but must work on Linux and macOS. Go handles mos
 - `--json` flag (structured JSON to stdout via `encoding/json`, all human-readable logs to stderr)
 - Exit code system (0 success, 1 stage failure, 2 config error, 3 network error, 4 user cancelled)
 - `--max-cost` enforcement (pipeline checks accumulated + estimated cost before each stage)
-- Claude Code skill file (`.claude/skills/huragok.md`) with usage instructions and examples
+- Claude Code skill file (`.claude/skills/huragok/SKILL.md`) with usage instructions and examples
 
 **Why this matters:** This is the original motivation for the project. Without a clean non-interactive mode with structured output, the tool is just a fancy wrapper around API calls. With it, an AI agent can generate 3D assets as part of a larger workflow — e.g., Claude Code creates a new enemy type by generating the model, importing it into the game engine, and wiring up the code, all in one conversation.
 

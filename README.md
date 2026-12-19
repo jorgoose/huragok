@@ -39,7 +39,7 @@ That's the logo at the top of this page, run through `huragok create --from .git
 | `huragok models` | Lists every model, its price, and whether its keys are set |
 | `huragok mcp` | Runs a local MCP server over stdin/stdout for AI agents |
 
-Each run writes `<out-dir>/<model>.glb` for every model that succeeds, `run.json` with every model's status, time, cost, triangle count and error, and `index.html` for `huragok view`. It ships with a [Claude Code skill file](skills/huragok.md).
+Each run writes `<out-dir>/<model>.glb` for every model that succeeds, `run.json` with every model's status, time, cost, triangle count and error, and `index.html` for `huragok view`.
 
 ---
 
@@ -80,7 +80,7 @@ All models run at the same time, usually finishing in 1-3 minutes. A line before
 
 ## Use with an AI agent
 
-Build from a clone for `huragok mcp`. In Claude Code, register the binary on your `PATH`:
+In Claude Code, register the binary on your `PATH` (v0.3.0 or later):
 
 ```bash
 claude mcp add huragok -- huragok mcp
@@ -89,6 +89,17 @@ claude mcp add huragok -- huragok mcp
 Start the client with your provider keys in its environment. In other MCP clients, use `huragok` as the command and `["mcp"]` as the arguments.
 
 `list_models` shows which keys are set without revealing them. `generate_3d` **starts a paid run** and returns a `job_id`. Call `get_run` with that ID and `wait_seconds: 50` until the state changes from `running`. `view_run` opens the comparison page; `optimize_glb` works on any local GLB. Job IDs and viewer URLs last until the server stops. The files and `run.json` stay on disk.
+
+### Claude Code skill
+
+To use the CLI directly from Claude Code, install the [Huragok skill](skills/huragok/SKILL.md) from a clone or an unpacked release containing `skills/huragok/`:
+
+```bash
+mkdir -p ~/.claude/skills/huragok
+cp skills/huragok/SKILL.md ~/.claude/skills/huragok/
+```
+
+Start a new Claude Code session and try `/huragok shrink the textures in model.glb to 1024 pixels`. This runs locally without keys. The skill also covers paid generation and comparing results. It doesn't require the MCP server.
 
 ## Models
 

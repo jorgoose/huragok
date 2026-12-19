@@ -25,7 +25,7 @@ huragok create "alien energy blade, glowing plasma edge, ornate hilt, fantasy ga
 
 Claude waits for the pipeline to complete (~2 minutes), confirms the .glb was generated, then wires it into the game code — imports the GLB, adds it to the scene, and sets up the logic. You never left your editor.
 
-`huragok` ships with a [Claude Code skill file](../skills/huragok.md) that teaches Claude when and how to invoke the CLI, including prompt guidelines and content filter workarounds. Copy it to your project's `.claude/skills/` directory to enable this workflow.
+`huragok` ships with a [Claude Code skill](../skills/huragok/SKILL.md) that teaches Claude when and how to invoke the CLI. Copy `skills/huragok/` into your project's `.claude/skills/` directory to enable this workflow.
 
 ### "The crate model looks bad, I want to try a different provider"
 
@@ -482,29 +482,7 @@ huragok create "cargo crate, sci-fi military" \
 
 ### Claude Code skill integration
 
-huragok is designed to be exposed to Claude Code as a skill. A skill file (`.claude/skills/huragok.md`) teaches the agent when and how to invoke the CLI:
-
-```markdown
-# huragok — 3D asset generation
-
-## When to use
-When the user asks to create, replace, regenerate, or update a 3D model (.glb),
-texture, or visual asset for the project.
-
-## How to use
-Run via Bash in headless mode:
-
-  huragok create "<description>" --auto --output <path> --json
-
-Parse the JSON output to confirm success and report the result to the user.
-If generation fails, check the run logs and suggest adjustments.
-
-## Examples
-- "make me an energy sword model" →
-  huragok create "Halo energy sword, glowing plasma blade" --auto --output static/energy_sword.glb --json
-- "replace the cargo crate with something more weathered" →
-  huragok create "heavily weathered military cargo crate, dented panels, rust" --auto --output static/cargo_box.glb --json
-```
+The [skill](../skills/huragok/SKILL.md) installs at `.claude/skills/huragok/SKILL.md`. It covers provider selection, input formats, costs, comparing results and optimizing local GLBs.
 
 ### Cost awareness
 
