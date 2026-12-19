@@ -12,11 +12,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jorgoose/huragok/internal/display"
+	"github.com/jorgoose/huragok/internal/glb"
+	"github.com/jorgoose/huragok/internal/optimize"
 	"github.com/jorgoose/huragok/internal/provider"
 )
 
@@ -26,6 +29,7 @@ var providerEnvVars = []string{
 	"HURAGOK_MESHY_KEY",
 	"HURAGOK_TRIPO_KEY",
 	"HURAGOK_RODIN_KEY",
+	"HURAGOK_FAL_KEY",
 }
 
 func clearProviderEnv(t *testing.T) {
@@ -44,8 +48,8 @@ func providerNames(ps []provider.Provider) []string {
 
 func TestSelectProvidersNoKeys(t *testing.T) {
 	clearProviderEnv(t)
-	_, err := selectProviders(nil)
-	want := "no provider keys set; set at least one of HURAGOK_HUNYUAN_SECRET_ID+HURAGOK_HUNYUAN_SECRET_KEY, HURAGOK_MESHY_KEY, HURAGOK_TRIPO_KEY, HURAGOK_RODIN_KEY"
+	_, err := selectProviders(nil, false)
+	want := "no provider keys set; set at least one of HURAGOK_HUNYUAN_SECRET_ID+HURAGOK_HUNYUAN_SECRET_KEY, HURAGOK_MESHY_KEY, HURAGOK_TRIPO_KEY, HURAGOK_RODIN_KEY, HURAGOK_FAL_KEY"
 	if err == nil || err.Error() != want {
 		t.Fatalf("got %v, want %q", err, want)
 	}
@@ -57,7 +61,7 @@ func TestSelectProvidersFromEnv(t *testing.T) {
 	t.Setenv("HURAGOK_MESHY_KEY", "m")
 	t.Setenv("HURAGOK_HUNYUAN_SECRET_ID", "only-half") // hunyuan needs both values
 
-	ps, err := selectProviders(nil)
+	ps, err := selectProviders(nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,22 +74,22 @@ func TestSelectProvidersExplicit(t *testing.T) {
 	clearProviderEnv(t)
 	t.Setenv("HURAGOK_TRIPO_KEY", "t")
 
-	_, err := selectProviders([]string{"tripo", "nope"})
-	if want := `unknown provider "nope" (valid: hunyuan, meshy, tripo, rodin)`; err == nil || err.Error() != want {
+	_, err := selectProviders([]string{"tripo", "nope"}, false)
+	if want := `unknown provider "nope" (valid: hunyuan, meshy, tripo, rodin, fal-trellis2, fal-seed3d, fal-tripo, fal-rodin, fal-hunyuan, fal-meshy, or fal:<endpoint>)`; err == nil || err.Error() != want {
 		t.Errorf("got %v, want %q", err, want)
 	}
 
-	_, err = selectProviders([]string{"rodin"})
+	_, err = selectProviders([]string{"rodin"}, false)
 	if want := "provider rodin needs HURAGOK_RODIN_KEY"; err == nil || err.Error() != want {
 		t.Errorf("got %v, want %q", err, want)
 	}
 
-	_, err = selectProviders([]string{"hunyuan"})
+	_, err = selectProviders([]string{"hunyuan"}, false)
 	if want := "provider hunyuan needs HURAGOK_HUNYUAN_SECRET_ID and HURAGOK_HUNYUAN_SECRET_KEY"; err == nil || err.Error() != want {
 		t.Errorf("got %v, want %q", err, want)
 	}
 
-	ps, err := selectProviders([]string{"tripo", "tripo"})
+	ps, err := selectProviders([]string{"tripo", "tripo"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +180,7 @@ func TestRunPartialFailure(t *testing.T) {
 		rf.Results[i].Seconds = 0
 	}
 	want := []runOutcome{
-		{Provider: "ok", Status: "ok", File: "ok.glb", Cost: "$0.20", TaskID: "t-ok"},
+		{Provider: "ok", Status: "ok", File: "ok.glb", Bytes: len("glTF fake"), Cost: "$0.20", TaskID: "t-ok"},
 		{Provider: "bad", Status: "failed", TaskID: "t-bad", Error: "boom"},
 	}
 	if !reflect.DeepEqual(rf.Results, want) {
@@ -191,7 +195,7 @@ func TestRunPartialFailure(t *testing.T) {
 	for _, e := range entries {
 		files = append(files, e.Name())
 	}
-	if want := []string{"ok.glb", "run.json"}; !reflect.DeepEqual(files, want) {
+	if want := []string{"index.html", "ok.glb", "run.json"}; !reflect.DeepEqual(files, want) {
 		t.Errorf("out-dir holds %v, want %v", files, want)
 	}
 }
@@ -504,5 +508,160 @@ func TestRunArgErrors(t *testing.T) {
 		if err := Run(context.Background(), tt.opts); err == nil || err.Error() != tt.want {
 			t.Errorf("Run(%+v) = %v, want %q", tt.opts, err, tt.want)
 		}
+	}
+}
+
+func TestSelectProvidersFal(t *testing.T) {
+	clearProviderEnv(t)
+	t.Setenv("HURAGOK_FAL_KEY", "f")
+
+	for _, tt := range []struct {
+		image bool
+		want  []string
+	}{
+		{true, []string{"fal-trellis2", "fal-seed3d", "fal-tripo", "fal-rodin", "fal-hunyuan"}},
+		{false, []string{"fal-tripo", "fal-rodin", "fal-hunyuan"}},
+	} {
+		ps, err := selectProviders(nil, tt.image)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := providerNames(ps); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("image=%v: got %v, want %v", tt.image, got, tt.want)
+		}
+	}
+
+	t.Setenv("HURAGOK_TRIPO_KEY", "t")
+	ps, err := selectProviders(nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := providerNames(ps); !reflect.DeepEqual(got, []string{"tripo", "fal-trellis2", "fal-seed3d", "fal-rodin", "fal-hunyuan"}) {
+		t.Errorf("with a direct Tripo key: got %v", got)
+	}
+
+	_, err = selectProviders([]string{"fal-trellis2"}, false)
+	if want := "fal-trellis2 needs an image; use --from or --concept"; err == nil || err.Error() != want {
+		t.Errorf("got %v, want %q", err, want)
+	}
+	ps, err = selectProviders([]string{"fal-meshy", "fal:tripo3d/h3.1/image-to-3d"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := providerNames(ps); !reflect.DeepEqual(got, []string{"fal-meshy", "fal:tripo3d/h3.1/image-to-3d"}) {
+		t.Errorf("explicit: got %v", got)
+	}
+
+	t.Setenv("HURAGOK_FAL_KEY", "")
+	_, err = selectProviders([]string{"fal:foo/bar"}, true)
+	if want := "provider fal:foo/bar needs HURAGOK_FAL_KEY"; err == nil || err.Error() != want {
+		t.Errorf("got %v, want %q", err, want)
+	}
+}
+
+// trianglesGLB returns a valid GLB with n non-indexed triangles and no BIN chunk.
+func trianglesGLB(t *testing.T, n int) []byte {
+	t.Helper()
+	var f glb.File
+	doc := `{"asset":{"version":"2.0"},"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],` +
+		`"accessors":[{"componentType":5126,"count":` + strconv.Itoa(3*n) + `,"type":"VEC3"}]}`
+	if err := json.Unmarshal([]byte(doc), &f.JSON); err != nil {
+		t.Fatal(err)
+	}
+	data, err := f.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestRunRecordsFacesAndBytes(t *testing.T) {
+	dir := t.TempDir()
+	data := trianglesGLB(t, 1)
+	p := fakeProvider{"a", func(context.Context, provider.Input, func(string)) (provider.Result, error) {
+		return provider.Result{GLB: data}, nil
+	}}
+	if err := runWith(t, dir, "crate", p); err != nil {
+		t.Fatal(err)
+	}
+	if r := readRunFile(t, dir).Results[0]; r.Faces != 1 || r.Bytes != len(data) {
+		t.Errorf("faces %d bytes %d, want 1 and %d", r.Faces, r.Bytes, len(data))
+	}
+}
+
+func TestOutputFile(t *testing.T) {
+	for name, want := range map[string]string{
+		"tripo":                        "tripo.glb",
+		"fal-trellis2":                 "fal-trellis2.glb",
+		"fal:tripo3d/h3.1/image-to-3d": "fal_tripo3d_h3.1_image-to-3d.glb",
+	} {
+		if got := outputFile(name); got != want {
+			t.Errorf("outputFile(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
+// fakeGltfpack puts a gltfpack on PATH that copies its input to its output.
+func fakeGltfpack(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	body := "#!/bin/sh\nwhile [ $# -gt 0 ]; do case $1 in -i) in=$2;; -o) out=$2;; esac; shift; done\ncp \"$in\" \"$out\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "gltfpack"), []byte(body), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestRunOptimizeKeepsSource(t *testing.T) {
+	fakeGltfpack(t)
+	dir := t.TempDir()
+	data := trianglesGLB(t, 2)
+	p := fakeProvider{"a", func(context.Context, provider.Input, func(string)) (provider.Result, error) {
+		return provider.Result{GLB: data}, nil
+	}}
+	opts := Options{Prompt: "crate", OutDir: dir, Timeout: time.Second, Optimize: optimize.Options{Faces: 1}}
+	if err := run(context.Background(), opts, []provider.Provider{p}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, filepath.Join(dir, "a.source.glb")); got != string(data) {
+		t.Error("a.source.glb is not the vendor's original")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "a.glb")); err != nil {
+		t.Error(err)
+	}
+	if r := readRunFile(t, dir).Results[0]; r.SourceFile != "a.source.glb" || r.SourceFaces != 2 || r.Status != "ok" {
+		t.Errorf("result = %+v", r)
+	}
+
+	// A different prompt clears the optimized model and its original.
+	if err := runWith(t, dir, "barrel", succeeding("b", "glTF b")); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"a.glb", "a.source.glb"} {
+		if _, err := os.Stat(filepath.Join(dir, f)); !os.IsNotExist(err) {
+			t.Errorf("%s should be gone (stat err %v)", f, err)
+		}
+	}
+}
+
+func TestModels(t *testing.T) {
+	clearProviderEnv(t)
+	t.Setenv("HURAGOK_FAL_KEY", "f")
+	models := Models()
+	if len(models) != len(registry) {
+		t.Fatalf("%d models, registry has %d", len(models), len(registry))
+	}
+	byName := map[string]ModelInfo{}
+	for _, m := range models {
+		byName[m.Name] = m
+	}
+	if m := byName["fal-trellis2"]; m.Text || !m.Image || !m.KeysSet || m.Via != "fal" || m.Price != "$0.30 image" || !m.Default {
+		t.Errorf("fal-trellis2 = %+v", m)
+	}
+	if m := byName["fal-meshy"]; m.Default || m.Price != "$1.20 text, $1.20 image" {
+		t.Errorf("fal-meshy = %+v", m)
+	}
+	if m := byName["tripo"]; m.KeysSet || m.Via != "direct" || !m.Text || !m.Image {
+		t.Errorf("tripo = %+v", m)
 	}
 }

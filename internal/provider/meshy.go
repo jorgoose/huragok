@@ -18,6 +18,8 @@ func NewMeshy(apiKey string) Meshy {
 
 func (Meshy) Name() string { return "meshy" }
 
+func (Meshy) ModelID(bool) string { return "meshy-7.5" }
+
 type meshyTask struct {
 	ID        string `json:"id"`
 	Status    string `json:"status"`
@@ -56,7 +58,7 @@ func (m Meshy) Generate(ctx context.Context, in Input, progress func(string)) (R
 	}
 
 	var created meshyTask
-	if err := sendJSON(ctx, http.MethodPost, m.BaseURL+endpoint, m.APIKey, body, &created); err != nil {
+	if err := sendJSON(ctx, http.MethodPost, m.BaseURL+endpoint, "Bearer "+m.APIKey, body, &created); err != nil {
 		return Result{}, fmt.Errorf("meshy: creating task: %w", err)
 	}
 	if created.ID == "" {
@@ -67,7 +69,7 @@ func (m Meshy) Generate(ctx context.Context, in Input, progress func(string)) (R
 	var task meshyTask
 	err := poll(ctx, func() (bool, error) {
 		task = meshyTask{}
-		if err := sendJSON(ctx, http.MethodGet, m.BaseURL+"/openapi/v2/tasks/"+created.ID, m.APIKey, nil, &task); err != nil {
+		if err := sendJSON(ctx, http.MethodGet, m.BaseURL+"/openapi/v2/tasks/"+created.ID, "Bearer "+m.APIKey, nil, &task); err != nil {
 			return false, fmt.Errorf("meshy: polling task: %w", err)
 		}
 		switch task.Status {

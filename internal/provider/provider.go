@@ -25,6 +25,16 @@ type Provider interface {
 	Generate(ctx context.Context, in Input, progress func(status string)) (Result, error)
 }
 
+// ModelIDer is implemented by providers that pin a vendor model; ModelID names it for image or text input.
+type ModelIDer interface {
+	ModelID(image bool) string
+}
+
+// Pricer is implemented by providers with a published list price; ListPrice is in USD, 0 if unknown.
+type Pricer interface {
+	ListPrice(image bool) float64
+}
+
 // Result is one vendor's finished model.
 type Result struct {
 	GLB    []byte
@@ -121,7 +131,8 @@ func retry(ctx context.Context, attempts int, fn func() error) error {
 }
 
 // sendJSON sends body (if non-nil) as JSON and decodes the response into out.
-func sendJSON(ctx context.Context, method, url, apiKey string, body, out any) error {
+// auth is the whole Authorization header value, e.g. "Bearer <key>"; "" sends none.
+func sendJSON(ctx context.Context, method, url, auth string, body, out any) error {
 	var r io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -137,12 +148,14 @@ func sendJSON(ctx context.Context, method, url, apiKey string, body, out any) er
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	return send(req, apiKey, out)
+	return send(req, auth, out)
 }
 
-// send authorizes req with apiKey, sends it, and decodes a 2xx JSON response into out.
-func send(req *http.Request, apiKey string, out any) error {
-	req.Header.Set("Authorization", "Bearer "+apiKey)
+// send sets Authorization to auth (unless empty), sends req, and decodes a 2xx JSON response into out (unless nil).
+func send(req *http.Request, auth string, out any) error {
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
+	}
 	resp, err := apiClient.Do(req)
 	if err != nil {
 		return err
@@ -151,6 +164,9 @@ func send(req *http.Request, apiKey string, out any) error {
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		return &httpStatusError{Code: resp.StatusCode, Body: strings.TrimSpace(string(body))}
+	}
+	if out == nil {
+		return nil
 	}
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
 		return fmt.Errorf("decoding response: %w", err)

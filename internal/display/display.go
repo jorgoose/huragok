@@ -68,6 +68,11 @@ func ConceptReused(path string) {
 	fmt.Fprintf(out, "  %s Reusing concept image %s (delete it to generate a new one)\n\n", labelStyle.Render("▸"), path)
 }
 
+// Estimate prints the summed list price (e.g. "$1.98") of the n models that publish one.
+func Estimate(usd string, n int) {
+	fmt.Fprintf(out, "  %s fal list price ≈ %s for %d model(s)\n", labelStyle.Render("▸"), usd, n)
+}
+
 // Started announces the providers that are about to run in parallel; fromImage notes they get the image.
 func Started(names []string, fromImage bool) {
 	mode := "in parallel"

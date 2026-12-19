@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>huragok</title>
+<script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/4.4.0/model-viewer.min.js"></script>
+<style>
+  :root { --bg: #f6f7f9; --card: #fff; --fg: #1d2330; --muted: #677089; --border: #dde1e8; --accent: #1f8ecf; --err: #d64541; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0d1117; --card: #161b22; --fg: #e6edf3; --muted: #8d96a0; --border: #30363d; --accent: #5ec3ff; --err: #ff6659; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, sans-serif; }
+  header { display: flex; gap: 20px; align-items: center; margin-bottom: 20px; flex-wrap: wrap; }
+  header h1 { margin: 0; font-size: 20px; color: var(--accent); }
+  header .input { flex: 1; min-width: 240px; }
+  header .input p { margin: 4px 0 0; font-size: 16px; }
+  header img { width: 120px; height: 120px; object-fit: contain; background: var(--card); border: 1px solid var(--border); border-radius: 8px; }
+  .meta { color: var(--muted); font-size: 12px; }
+  label.sync { color: var(--muted); user-select: none; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }
+  .card model-viewer { width: 100%; height: 320px; background: radial-gradient(circle at 50% 40%, rgba(127,127,127,.12), transparent 70%); }
+  .card .body { padding: 10px 14px 14px; }
+  .card h2 { margin: 0; font-size: 15px; }
+  .card .model { color: var(--muted); font-size: 12px; word-break: break-all; }
+  .stats { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 8px 0 0; font-size: 13px; }
+  .stats dt { color: var(--muted); }
+  .stats dd { margin: 0; font-variant-numeric: tabular-nums; }
+  .card a { color: var(--accent); }
+  .failed .error { color: var(--err); padding: 14px; min-height: 120px; word-break: break-word; }
+  .empty { color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>● huragok</h1>
+  <div class="input" id="input"></div>
+  <label class="sync"><input type="checkbox" id="sync" checked> Sync cameras</label>
+</header>
+<div class="grid" id="grid"></div>
+<script>
+// Everything from run.json goes in with textContent or a checked file name, never as HTML.
+const safeFile = (f) => typeof f === "string" && /^[\w.\-]+$/.test(f) ? f : null;
+const el = (tag, props = {}, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === "text") e.textContent = v; else e.setAttribute(k, v);
+  }
+  e.append(...kids.filter(Boolean));
+  return e;
+};
+const mb = (n) => (n / 1048576).toFixed(1) + " MB";
+const num = (n) => n.toLocaleString("en-US");
+
+function header(rf) {
+  const box = document.getElementById("input");
+  const img = rf.image && safeFile(rf.image.file);
+  if (img) document.querySelector("header").insertBefore(el("img", { src: img, alt: "input image" }), box);
+  if (rf.prompt) box.append(el("div", { class: "meta", text: rf.image ? "Prompt (sent as a concept image)" : "Prompt" }), el("p", { text: rf.prompt }));
+  else if (rf.image) box.append(el("div", { class: "meta", text: "Image" }), el("p", { text: rf.image.path || rf.image.file }));
+  if (rf.image && rf.image.model) box.append(el("div", { class: "meta", text: "Concept image by " + rf.image.model }));
+  box.append(el("div", { class: "meta", text: `${rf.results.length} model(s) · updated ${rf.updated_at || ""}` }));
+  document.title = "huragok · " + (rf.prompt || (rf.image && rf.image.file) || "run");
+}
+
+function card(r) {
+  const file = r.status === "ok" && safeFile(r.file);
+  const c = el("div", { class: "card" + (file ? "" : " failed") });
+  if (file) {
+    c.append(el("model-viewer", {
+      src: file, alt: r.provider + " model", "camera-controls": "", "auto-rotate": "", "shadow-intensity": "1",
+      "environment-image": "neutral", "interaction-prompt": "none", loading: "eager",
+    }));
+  } else {
+    c.append(el("div", { class: "error", text: `${r.status}: ${r.error || "no model"}` }));
+  }
+  const stats = el("dl", { class: "stats" });
+  const row = (k, v) => v && stats.append(el("dt", { text: k }), el("dd", { text: v }));
+  row("time", r.seconds ? r.seconds + " s" : "");
+  row("cost", r.cost);
+  if (r.faces) row("triangles", r.source_faces ? `${num(r.faces)} (from ${num(r.source_faces)})` : num(r.faces));
+  if (r.bytes) row("size", mb(r.bytes));
+  row("task", r.task_id);
+  if (r.last_error) row("last error", r.last_error);
+  const links = el("div", { class: "meta" });
+  if (file) links.append(el("a", { href: file, download: "", text: "download " + file }));
+  const src = safeFile(r.source_file);
+  if (src) links.append(" · ", el("a", { href: src, download: "", text: "original" }));
+  c.append(el("div", { class: "body" }, el("h2", { text: r.provider }), r.model && el("div", { class: "model", text: r.model }), stats, links));
+  return c;
+}
+
+function syncCameras() {
+  const viewers = [...document.querySelectorAll("model-viewer")];
+  const sync = document.getElementById("sync");
+  for (const v of viewers) {
+    v.addEventListener("camera-change", (e) => {
+      if (!sync.checked || e.detail.source !== "user-interaction") return;
+      const o = v.getCameraOrbit();
+      for (const other of viewers) {
+        other.autoRotate = false;
+        // Angles only: each viewer keeps its own framing distance, since the models differ in scale.
+        if (other !== v) other.cameraOrbit = `${o.theta}rad ${o.phi}rad auto`;
+      }
+    });
+  }
+}
+
+fetch("run.json", { cache: "no-store" })
+  .then((r) => { if (!r.ok) throw new Error("run.json: HTTP " + r.status); return r.json(); })
+  .then((rf) => {
+    header(rf);
+    const grid = document.getElementById("grid");
+    if (!rf.results || !rf.results.length) grid.append(el("p", { class: "empty", text: "No results yet." }));
+    for (const r of rf.results || []) grid.append(card(r));
+    syncCameras();
+  })
+  .catch((err) => document.getElementById("grid").append(el("p", { class: "empty", text: String(err) + " (open this page with `huragok view`)" })));
+</script>
+</body>
+</html>

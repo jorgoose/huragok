@@ -21,6 +21,8 @@ func NewRodin(apiKey string) Rodin {
 
 func (Rodin) Name() string { return "rodin" }
 
+func (Rodin) ModelID(bool) string { return "Gen-2.5-Low" }
+
 type rodinSubmitResponse struct {
 	UUID string `json:"uuid"`
 	Jobs struct {
@@ -88,7 +90,7 @@ func (r Rodin) Generate(ctx context.Context, in Input, progress func(string)) (R
 
 	// Rejections still come back as HTTP 201, with the reason in "error".
 	var submitted rodinSubmitResponse
-	if err := send(req, r.APIKey, &submitted); err != nil {
+	if err := send(req, "Bearer "+r.APIKey, &submitted); err != nil {
 		return Result{}, fmt.Errorf("rodin: submitting task: %w", err)
 	}
 	if submitted.Error != "" {
@@ -102,7 +104,7 @@ func (r Rodin) Generate(ctx context.Context, in Input, progress func(string)) (R
 	err = poll(ctx, func() (bool, error) {
 		var status rodinStatusResponse
 		body := map[string]string{"subscription_key": submitted.Jobs.SubscriptionKey}
-		if err := sendJSON(ctx, http.MethodPost, r.BaseURL+"/status", r.APIKey, body, &status); err != nil {
+		if err := sendJSON(ctx, http.MethodPost, r.BaseURL+"/status", "Bearer "+r.APIKey, body, &status); err != nil {
 			return false, fmt.Errorf("rodin: polling status: %w", err)
 		}
 		if status.Error != "" {
@@ -135,7 +137,7 @@ func (r Rodin) Generate(ctx context.Context, in Input, progress func(string)) (R
 	// Download URLs expire quickly, so fetch the GLB right away.
 	progress("downloading")
 	var dl rodinDownloadResponse
-	if err := sendJSON(ctx, http.MethodPost, r.BaseURL+"/download", r.APIKey, map[string]string{"task_uuid": taskID}, &dl); err != nil {
+	if err := sendJSON(ctx, http.MethodPost, r.BaseURL+"/download", "Bearer "+r.APIKey, map[string]string{"task_uuid": taskID}, &dl); err != nil {
 		return Result{TaskID: taskID}, fmt.Errorf("rodin: listing downloads: %w", err)
 	}
 	if dl.Error != "" {

@@ -16,7 +16,10 @@ import (
 	"time"
 
 	"github.com/jorgoose/huragok/internal/display"
+	"github.com/jorgoose/huragok/internal/glb"
+	"github.com/jorgoose/huragok/internal/optimize"
 	"github.com/jorgoose/huragok/internal/provider"
+	"github.com/jorgoose/huragok/internal/view"
 )
 
 // Options configures one create run.
@@ -27,6 +30,7 @@ type Options struct {
 	Timeout   time.Duration // per provider; default 10m (set by the CLI)
 	Concept   bool          // generate a concept image from Prompt and send that image instead of the prompt
 	ImagePath string        // send this PNG/JPEG to every vendor instead of a prompt (--from)
+	Optimize  optimize.Options
 }
 
 // ErrInterrupted is returned when the run was cancelled (Ctrl-C) before every vendor finished.
@@ -46,6 +50,9 @@ func Run(ctx context.Context, opts Options) error {
 		return errors.New("--from sends only the image; drop the prompt")
 	case opts.ImagePath == "" && opts.Prompt == "":
 		return errors.New("give a prompt, or --from <image>")
+	}
+	if err := opts.Optimize.Validate(); err != nil {
+		return err
 	}
 
 	var concept conceptGenerator
@@ -70,7 +77,7 @@ func Run(ctx context.Context, opts Options) error {
 		from = &img
 	}
 
-	providers, err := selectProviders(opts.Providers)
+	providers, err := selectProviders(opts.Providers, from != nil || concept != nil)
 	if err != nil {
 		return err
 	}
@@ -83,20 +90,81 @@ type conceptGenerator interface {
 	Generate(ctx context.Context, prompt string) (provider.Image, error)
 }
 
+// registryEntry is one model huragok can run: a direct vendor (build set) or a fal model (fal set).
 type registryEntry struct {
 	name    string
 	envVars []string
-	build   func(env []string) provider.Provider
+	build   func(env []string) provider.Provider // direct vendors
+	price   string                               // direct vendors: what the vendor bills, as huragok has seen it
+	fal     *provider.FalModel                   // fal models
 }
 
-// registry lists every vendor in the order huragok runs and reports them.
-var registry = []registryEntry{
-	{"hunyuan", []string{"HURAGOK_HUNYUAN_SECRET_ID", "HURAGOK_HUNYUAN_SECRET_KEY"}, func(env []string) provider.Provider {
+const falKeyEnv = "HURAGOK_FAL_KEY"
+
+// registry lists every model in the order huragok runs and reports them: direct vendors, then fal models.
+var registry = append([]registryEntry{
+	{name: "hunyuan", envVars: []string{"HURAGOK_HUNYUAN_SECRET_ID", "HURAGOK_HUNYUAN_SECRET_KEY"}, price: "not reported", build: func(env []string) provider.Provider {
 		return provider.Hunyuan{SecretID: env[0], SecretKey: env[1]}
 	}},
-	{"meshy", []string{"HURAGOK_MESHY_KEY"}, func(env []string) provider.Provider { return provider.NewMeshy(env[0]) }},
-	{"tripo", []string{"HURAGOK_TRIPO_KEY"}, func(env []string) provider.Provider { return provider.NewTripo(env[0]) }},
-	{"rodin", []string{"HURAGOK_RODIN_KEY"}, func(env []string) provider.Provider { return provider.NewRodin(env[0]) }},
+	{name: "meshy", envVars: []string{"HURAGOK_MESHY_KEY"}, price: "30 credits", build: func(env []string) provider.Provider { return provider.NewMeshy(env[0]) }},
+	{name: "tripo", envVars: []string{"HURAGOK_TRIPO_KEY"}, price: "$0.20 text, $0.30 image", build: func(env []string) provider.Provider { return provider.NewTripo(env[0]) }},
+	{name: "rodin", envVars: []string{"HURAGOK_RODIN_KEY"}, price: "0.5 credits", build: func(env []string) provider.Provider { return provider.NewRodin(env[0]) }},
+}, falEntries()...)
+
+// ModelInfo describes one model for `huragok models`.
+type ModelInfo struct {
+	Name, Via, Keys, Price string
+	KeysSet, Text, Image   bool
+	Default                bool // runs when no --providers are given and its keys are set
+}
+
+// Models lists every model huragok can run, in registry order.
+func Models() []ModelInfo {
+	var out []ModelInfo
+	for _, e := range registry {
+		info := ModelInfo{Name: e.name, Keys: strings.Join(e.envVars, " + "), KeysSet: e.lookupEnv() != nil}
+		if e.fal == nil {
+			info.Via, info.Price, info.Text, info.Image, info.Default = "direct", e.price, true, true, true
+		} else {
+			m := e.fal
+			info.Via, info.Text, info.Image, info.Default = "fal", m.TextEndpoint != "", m.ImageEndpoint != "", m.Default
+			var prices []string
+			if m.TextPrice > 0 {
+				prices = append(prices, provider.USD(m.TextPrice)+" text")
+			}
+			if m.ImagePrice > 0 {
+				prices = append(prices, provider.USD(m.ImagePrice)+" image")
+			}
+			info.Price = strings.Join(prices, ", ")
+		}
+		out = append(out, info)
+	}
+	return out
+}
+
+func falEntries() []registryEntry {
+	var entries []registryEntry
+	for _, m := range provider.FalModels() {
+		entries = append(entries, registryEntry{name: m.Name, envVars: []string{falKeyEnv}, fal: &m})
+	}
+	return entries
+}
+
+// selector builds providers; every fal model in one run shares a single client, so an image is uploaded once.
+type selector struct{ fal *provider.Fal }
+
+func (s *selector) build(e registryEntry, env []string) provider.Provider {
+	if e.fal == nil {
+		return e.build(env)
+	}
+	return s.falProvider(*e.fal, env[0])
+}
+
+func (s *selector) falProvider(m provider.FalModel, key string) provider.Provider {
+	if s.fal == nil {
+		s.fal = provider.NewFal(key)
+	}
+	return s.fal.Provider(m)
 }
 
 // lookupEnv returns the entry's env values, or nil if any is unset.
@@ -110,16 +178,27 @@ func (e registryEntry) lookupEnv() []string {
 	return values
 }
 
-func selectProviders(names []string) ([]provider.Provider, error) {
+// selectProviders picks the providers for a run; image says whether vendors get an image or a prompt.
+// With no names it runs every direct vendor whose keys are set, plus, when HURAGOK_FAL_KEY is set, the default
+// fal lineup for that input, skipping fal models of a vendor family already reached with a direct key.
+func selectProviders(names []string, image bool) ([]provider.Provider, error) {
+	var s selector
 	var selected []provider.Provider
 	if len(names) == 0 {
+		direct := map[string]bool{}
 		for _, e := range registry {
-			if env := e.lookupEnv(); env != nil {
-				selected = append(selected, e.build(env))
+			env := e.lookupEnv()
+			switch {
+			case env == nil:
+			case e.fal == nil:
+				direct[e.name] = true
+				selected = append(selected, s.build(e, env))
+			case e.fal.Default && e.fal.Endpoint(image) != "" && !direct[e.fal.Family]:
+				selected = append(selected, s.build(e, env))
 			}
 		}
 		if len(selected) == 0 {
-			return nil, errors.New("no provider keys set; set at least one of HURAGOK_HUNYUAN_SECRET_ID+HURAGOK_HUNYUAN_SECRET_KEY, HURAGOK_MESHY_KEY, HURAGOK_TRIPO_KEY, HURAGOK_RODIN_KEY")
+			return nil, errors.New("no provider keys set; set at least one of HURAGOK_HUNYUAN_SECRET_ID+HURAGOK_HUNYUAN_SECRET_KEY, HURAGOK_MESHY_KEY, HURAGOK_TRIPO_KEY, HURAGOK_RODIN_KEY, " + falKeyEnv)
 		}
 		return selected, nil
 	}
@@ -130,20 +209,37 @@ func selectProviders(names []string) ([]provider.Provider, error) {
 			continue
 		}
 		seen[name] = true
+		if endpoint, ok := strings.CutPrefix(name, "fal:"); ok {
+			key := os.Getenv(falKeyEnv)
+			switch {
+			case endpoint == "":
+				return nil, errors.New(`provider "fal:" needs an endpoint, e.g. fal:tripo3d/h3.1/image-to-3d`)
+			case key == "":
+				return nil, fmt.Errorf("provider %s needs %s", name, falKeyEnv)
+			}
+			selected = append(selected, s.falProvider(provider.GenericFalModel(endpoint), key))
+			continue
+		}
 		i := indexOfProvider(name)
 		if i < 0 {
 			valid := make([]string, len(registry))
 			for j, e := range registry {
 				valid[j] = e.name
 			}
-			return nil, fmt.Errorf("unknown provider %q (valid: %s)", name, strings.Join(valid, ", "))
+			return nil, fmt.Errorf("unknown provider %q (valid: %s, or fal:<endpoint>)", name, strings.Join(valid, ", "))
 		}
 		e := registry[i]
+		if e.fal != nil && e.fal.Endpoint(image) == "" {
+			if image {
+				return nil, fmt.Errorf("%s needs a prompt", name)
+			}
+			return nil, fmt.Errorf("%s needs an image; use --from or --concept", name)
+		}
 		env := e.lookupEnv()
 		if env == nil {
 			return nil, fmt.Errorf("provider %s needs %s", name, strings.Join(e.envVars, " and "))
 		}
-		selected = append(selected, e.build(env))
+		selected = append(selected, s.build(e, env))
 	}
 	return selected, nil
 }
@@ -189,13 +285,19 @@ func sha256Hex(data []byte) string {
 
 type runOutcome struct {
 	Provider  string  `json:"provider"`
-	Status    string  `json:"status"`         // "ok" | "failed" | "cancelled"
-	File      string  `json:"file,omitempty"` // "<name>.glb", relative to out-dir
-	Seconds   float64 `json:"seconds"`        // rounded to 0.1
+	Model     string  `json:"model,omitempty"` // vendor model or fal endpoint, when huragok pins one
+	Status    string  `json:"status"`          // "ok" | "failed" | "cancelled"
+	File      string  `json:"file,omitempty"`  // "<name>.glb", relative to out-dir
+	Faces     int     `json:"faces,omitempty"` // triangles in File
+	Bytes     int     `json:"bytes,omitempty"` // size of File
+	Seconds   float64 `json:"seconds"`         // rounded to 0.1
 	Cost      string  `json:"cost,omitempty"`
 	TaskID    string  `json:"task_id,omitempty"`
 	Error     string  `json:"error,omitempty"`
 	LastError string  `json:"last_error,omitempty"` // a later failed attempt that kept this ok model
+
+	SourceFile  string `json:"source_file,omitempty"`  // the vendor's original GLB when --faces/--max-texture rewrote File
+	SourceFaces int    `json:"source_faces,omitempty"` // triangles in SourceFile
 }
 
 // run generates with every provider. from is the --from image and concept the --concept generator;
@@ -248,8 +350,18 @@ func run(ctx context.Context, opts Options, providers []provider.Provider, from 
 	}
 
 	names := make([]string, len(providers))
+	estimate, priced := 0.0, 0
 	for i, p := range providers {
 		names[i] = p.Name()
+		if pr, ok := p.(provider.Pricer); ok {
+			if price := pr.ListPrice(img != nil); price > 0 {
+				estimate += price
+				priced++
+			}
+		}
+	}
+	if priced > 0 {
+		display.Estimate(provider.USD(estimate), priced)
 	}
 	display.Started(names, img != nil)
 
@@ -334,6 +446,9 @@ func run(ctx context.Context, opts Options, providers []provider.Provider, from 
 	if err := writeFileAtomic(filepath.Join(opts.OutDir, "run.json"), append(data, '\n')); err != nil {
 		return fmt.Errorf("writing run.json: %w", err)
 	}
+	if err := writeFileAtomic(filepath.Join(opts.OutDir, "index.html"), view.Index); err != nil {
+		return fmt.Errorf("writing index.html: %w", err)
+	}
 
 	absOutDir, err := filepath.Abs(opts.OutDir)
 	if err != nil {
@@ -399,25 +514,42 @@ func loadRunFile(dir string) *runFile {
 	return &rf
 }
 
-// removeModels deletes the GLBs that results list as ok and returns how many it removed.
+// removeModels deletes the GLBs that results list as ok, plus any vendor originals they list,
+// and returns how many models it removed.
 func removeModels(dir string, results []runOutcome) (int, error) {
 	removed := 0
 	for _, r := range results {
+		if r.SourceFile != "" {
+			if _, err := removeFile(dir, r.SourceFile); err != nil {
+				return removed, err
+			}
+		}
 		if r.Status != "ok" || r.File == "" {
 			continue
 		}
-		// Base keeps a crafted run.json from deleting files outside dir.
-		file := filepath.Base(r.File)
-		err := os.Remove(filepath.Join(dir, file))
-		if os.IsNotExist(err) {
-			continue
-		}
+		ok, err := removeFile(dir, r.File)
 		if err != nil {
-			return removed, fmt.Errorf("removing old model %s: %w", file, err)
+			return removed, err
 		}
-		removed++
+		if ok {
+			removed++
+		}
 	}
 	return removed, nil
+}
+
+// removeFile deletes dir/base(name); a missing file is not an error. Base keeps a crafted run.json
+// from deleting files outside dir.
+func removeFile(dir, name string) (bool, error) {
+	file := filepath.Base(name)
+	err := os.Remove(filepath.Join(dir, file))
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("removing old model %s: %w", file, err)
+	}
+	return true, nil
 }
 
 // mergeOutcomes folds this run's outcomes into the previous results for the same prompt.
@@ -440,18 +572,42 @@ func mergeOutcomes(results, outcomes []runOutcome) []runOutcome {
 	return results
 }
 
+// outputFile is the GLB file name for a provider; "/" and ":" in fal:<endpoint> names become "_".
+func outputFile(name string) string {
+	return strings.NewReplacer("/", "_", ":", "_").Replace(name) + ".glb"
+}
+
 // generateOne runs a single provider on in under the per-provider timeout and writes its GLB.
 func generateOne(ctx context.Context, opts Options, p provider.Provider, in provider.Input, progress func(string)) runOutcome {
 	name := p.Name()
+	model := ""
+	if m, ok := p.(provider.ModelIDer); ok {
+		model = m.ModelID(in.Image != nil)
+	}
 	start := time.Now()
 	pctx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()
 
-	file := name + ".glb"
+	file := outputFile(name)
 	path := filepath.Join(opts.OutDir, file)
 	res, err := p.Generate(pctx, in, progress)
+	data := res.GLB
+	sourceFile, sourceFaces := "", 0
+	if err == nil && opts.Optimize.Enabled() {
+		// Keep the vendor's original first: it was paid for, and its download link expires.
+		sourceFile = strings.TrimSuffix(file, ".glb") + ".source.glb"
+		sourceFaces = triangles(res.GLB)
+		if err = writeFileAtomic(filepath.Join(opts.OutDir, sourceFile), res.GLB); err != nil {
+			sourceFile, sourceFaces = "", 0
+		} else {
+			progress("optimizing")
+			if data, err = optimize.Run(pctx, res.GLB, opts.Optimize); err != nil {
+				err = fmt.Errorf("%s: optimizing (the original is in %s): %w", name, sourceFile, err)
+			}
+		}
+	}
 	if err == nil {
-		err = writeFileAtomic(path, res.GLB)
+		err = writeFileAtomic(path, data)
 	}
 	elapsed := time.Since(start)
 	seconds := math.Round(elapsed.Seconds()*10) / 10
@@ -465,11 +621,22 @@ func generateOne(ctx context.Context, opts Options, p provider.Provider, in prov
 			err = fmt.Errorf("%s: timed out after %s", name, opts.Timeout)
 		}
 		display.ProviderFailed(name, err, elapsed, res.TaskID)
-		return runOutcome{Provider: name, Status: status, Seconds: seconds, TaskID: res.TaskID, Error: err.Error()}
+		return runOutcome{Provider: name, Model: model, Status: status, Seconds: seconds, Cost: res.Cost, TaskID: res.TaskID,
+			Error: err.Error(), SourceFile: sourceFile, SourceFaces: sourceFaces}
 	}
 
-	display.ProviderDone(name, path, float64(len(res.GLB))/(1024*1024), elapsed, res.Cost)
-	return runOutcome{Provider: name, Status: "ok", File: file, Seconds: seconds, Cost: res.Cost, TaskID: res.TaskID}
+	display.ProviderDone(name, path, float64(len(data))/(1024*1024), elapsed, res.Cost)
+	return runOutcome{Provider: name, Model: model, Status: "ok", File: file, Faces: triangles(data), Bytes: len(data),
+		Seconds: seconds, Cost: res.Cost, TaskID: res.TaskID, SourceFile: sourceFile, SourceFaces: sourceFaces}
+}
+
+// triangles counts data's triangles; 0 if it can't be parsed, which never fails the vendor.
+func triangles(data []byte) int {
+	f, err := glb.Parse(data)
+	if err != nil {
+		return 0
+	}
+	return f.Triangles()
 }
 
 // writeFileAtomic writes data to a temp file in path's directory and renames it over path,

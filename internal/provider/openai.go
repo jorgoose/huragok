@@ -42,7 +42,7 @@ func (o OpenAIImage) Generate(ctx context.Context, prompt string) (Image, error)
 			B64JSON string `json:"b64_json"`
 		} `json:"data"`
 	}
-	if err := sendJSON(ctx, http.MethodPost, o.BaseURL+"/images/generations", o.APIKey, body, &resp); err != nil {
+	if err := sendJSON(ctx, http.MethodPost, o.BaseURL+"/images/generations", "Bearer "+o.APIKey, body, &resp); err != nil {
 		var statusErr *httpStatusError
 		if errors.As(err, &statusErr) && statusErr.Code == http.StatusBadRequest && strings.Contains(statusErr.Body, "moderation_blocked") {
 			return Image{}, errors.New(`openai blocked the prompt (moderation_blocked); rephrase it, e.g. "sidearm prop" instead of "gun"`)

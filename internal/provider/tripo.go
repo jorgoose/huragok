@@ -23,6 +23,8 @@ func NewTripo(apiKey string) Tripo {
 
 func (Tripo) Name() string { return "tripo" }
 
+func (Tripo) ModelID(bool) string { return tripoModel }
+
 type tripoCreateResponse struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
@@ -76,7 +78,7 @@ func (t Tripo) Generate(ctx context.Context, in Input, progress func(string)) (R
 	}
 
 	var created tripoCreateResponse
-	if err := sendJSON(ctx, http.MethodPost, t.BaseURL+endpoint, t.APIKey, body, &created); err != nil {
+	if err := sendJSON(ctx, http.MethodPost, t.BaseURL+endpoint, "Bearer "+t.APIKey, body, &created); err != nil {
 		return Result{}, fmt.Errorf("tripo: creating task: %w", err)
 	}
 	if created.Code != 0 {
@@ -90,7 +92,7 @@ func (t Tripo) Generate(ctx context.Context, in Input, progress func(string)) (R
 	var task tripoTaskResponse
 	err := poll(ctx, func() (bool, error) {
 		task = tripoTaskResponse{}
-		if err := sendJSON(ctx, http.MethodGet, t.BaseURL+"/tasks/"+taskID, t.APIKey, nil, &task); err != nil {
+		if err := sendJSON(ctx, http.MethodGet, t.BaseURL+"/tasks/"+taskID, "Bearer "+t.APIKey, nil, &task); err != nil {
 			return false, fmt.Errorf("tripo: polling task: %w", err)
 		}
 		if task.Code != 0 {
@@ -148,7 +150,7 @@ func (t Tripo) upload(ctx context.Context, img Image) (string, error) {
 		}
 		req.Header.Set("Content-Type", w.FormDataContentType())
 		resp = tripoUploadResponse{}
-		return send(req, t.APIKey, &resp)
+		return send(req, "Bearer "+t.APIKey, &resp)
 	})
 	if err != nil {
 		return "", err
