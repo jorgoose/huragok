@@ -164,10 +164,10 @@ Check the result in your engine. Huragok doesn't normalize scale, build collisio
 
 ## Scripted runs and spending limits
 
-The following flags are on `main` after v0.3.1. Build from a clone with `go build ./cmd/huragok` to use them before the next release.
+`--json` and `--max-cost` require v0.4.0 or later.
 
 ```bash
-./huragok create "wooden crate" --providers fal-tripo,fal-rodin \
+huragok create "wooden crate" --providers fal-tripo,fal-rodin \
   --out-dir runs/crate --max-cost 0.60 --json > result.json
 jq '.results[]? | {provider, status, file, estimated_cost_usd, task_id, error}' result.json
 ```
@@ -180,11 +180,11 @@ Both the JSON response and `run.json` carry the latest `run_id`, `estimated_cost
 
 ## Output, reruns and errors
 
-- Use one `--out-dir <dir>` per asset (default `huragok-out`). Rerunning the same input there merges into `run.json`: successful models replace their earlier result, and failed models keep their earlier success with a `last_error`. On `main`, a different prompt or image is rejected before billing. **v0.3.1 deletes the previous models on an input change**, so always choose a fresh directory for a new input.
+- Use one `--out-dir <dir>` per asset (default `huragok-out`). Rerunning the same input there merges into `run.json`: successful models replace their earlier result, and failed models keep their earlier success with a `last_error`. Starting with v0.4.0, a different prompt or image is rejected before billing. **v0.3.1 deletes the previous models on an input change**, so always choose a fresh directory for a new input.
 - To find saved comparisons under `runs/`, run `find runs -name run.json`. Inspect one with `jq . runs/crate/run.json` or `huragok view runs/crate`.
 - `run.json` has the `prompt` (absent for `--from`), the `image` (`file`, `source` `concept` or `file`, `model` or `path`, `sha256`), and per model `provider`, `model`, `status`, `file`, `faces`, `bytes`, `seconds`, `cost`, `task_id`, `error`, `last_error`, `source_file` and `source_faces`. fal costs are list prices, shown as `~$0.30`.
 - `--timeout 15m` changes the per-model time limit (default `10m`).
-- `create` exit codes on `main`: `0` success (including partial), `1` stage, output or mixed failure, `2` configuration, invalid input or budget refusal, `3` network failure, rate limit, timeout or server error across all selected models or during concept generation, `130` interrupted. Ctrl-C cancels running models and saves their statuses; a second Ctrl-C quits immediately.
+- `create` exit codes in v0.4.0 and later: `0` success (including partial), `1` stage, output or mixed failure, `2` configuration, invalid input or budget refusal, `3` network failure, rate limit, timeout or server error across all selected models or during concept generation, `130` interrupted. Ctrl-C cancels running models and saves their statuses; a second Ctrl-C quits immediately.
 - A status line every 30 seconds shows each unfinished model's progress. Rate limits, server errors and network failures while uploading, polling or downloading are retried; job submission is never retried, so a job is never paid for twice.
 
 ### Prompt limits and moderation
