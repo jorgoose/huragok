@@ -114,6 +114,17 @@ func succeeding(name, glb string) fakeProvider {
 	}}
 }
 
+func run(ctx context.Context, opts Options, ps []provider.Provider, from *provider.Image, concept conceptGenerator) error {
+	p := &Prepared{opts: opts, providers: ps, from: from, concept: concept}
+	if err := p.checkInput(); err != nil {
+		return err
+	}
+	if err := p.preflight(); err != nil {
+		return err
+	}
+	return p.Run(ctx)
+}
+
 func runWith(t *testing.T, dir, prompt string, ps ...provider.Provider) error {
 	t.Helper()
 	return run(context.Background(), Options{Prompt: prompt, OutDir: dir, Timeout: time.Second}, ps, nil, nil)
@@ -191,7 +202,7 @@ func TestRunPartialFailure(t *testing.T) {
 	}
 	want := []runOutcome{
 		{Provider: "ok", Status: "ok", File: "ok.glb", Bytes: len("glTF fake"), Cost: "$0.20", TaskID: "t-ok"},
-		{Provider: "bad", Status: "failed", TaskID: "t-bad", Error: "boom"},
+		{Provider: "bad", Status: "failed", TaskID: "t-bad", Error: "boom", Category: "stage"},
 	}
 	if !reflect.DeepEqual(rf.Results, want) {
 		t.Errorf("results = %+v, want %+v", rf.Results, want)
@@ -258,20 +269,16 @@ func TestRunRerunAddsVendor(t *testing.T) {
 	}
 }
 
-func TestRunDifferentPromptClears(t *testing.T) {
+func TestRunDifferentPromptPreservesPrevious(t *testing.T) {
 	dir := t.TempDir()
 	if err := runWith(t, dir, "x", succeeding("a", "glTF a")); err != nil {
 		t.Fatal(err)
 	}
-	if err := runWith(t, dir, "y", succeeding("b", "glTF b")); err != nil {
-		t.Fatal(err)
+	if err := runWith(t, dir, "y", succeeding("a", "glTF b")); err == nil || !strings.Contains(err.Error(), "--out-dir") {
+		t.Fatalf("wanted a directory conflict, got %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "a.glb")); !os.IsNotExist(err) {
-		t.Errorf("a.glb should be gone (stat err %v)", err)
-	}
-	rf := readRunFile(t, dir)
-	if rf.Prompt != "y" || !reflect.DeepEqual(resultProviders(rf), []string{"b"}) {
-		t.Errorf("run.json = %+v, want prompt y with only b", rf)
+	if readFile(t, filepath.Join(dir, "a.glb")) != "glTF a" || readRunFile(t, dir).Prompt != "x" {
+		t.Error("different prompt overwrote the previous run")
 	}
 }
 
@@ -454,44 +461,31 @@ func TestRunConceptReused(t *testing.T) {
 	}
 }
 
-func TestRunConceptFailureKeepsPrevious(t *testing.T) {
+func TestRunConceptConflictBeforeBilling(t *testing.T) {
 	dir := t.TempDir()
 	if err := runWith(t, dir, "crate", succeeding("a", "glTF a")); err != nil {
 		t.Fatal(err)
 	}
 	calls := 0
-	boom := errors.New("openai: generating concept image: HTTP 500")
 	opts := Options{Prompt: "crate", Concept: true, OutDir: dir, Timeout: time.Second}
-	err := run(context.Background(), opts, []provider.Provider{succeeding("b", "glTF b")}, nil, fakeConcept{calls: &calls, err: boom})
-	if err != boom {
-		t.Fatalf("got %v, want %v", err, boom)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "a.glb")); err != nil {
-		t.Errorf("a.glb should survive: %v", err)
-	}
-	if rf := readRunFile(t, dir); rf.Image != nil || !reflect.DeepEqual(resultProviders(rf), []string{"a"}) {
-		t.Errorf("run.json = %+v, want run 1 unchanged", rf)
+	err := run(t.Context(), opts, []provider.Provider{succeeding("b", "glTF b")}, nil, fakeConcept{calls: &calls})
+	if err == nil || calls != 0 || readFile(t, filepath.Join(dir, "a.glb")) != "glTF a" {
+		t.Fatalf("mode conflict: err=%v, concept calls=%d", err, calls)
 	}
 }
 
-func TestRunNewImageClears(t *testing.T) {
+func TestRunNewImagePreservesPrevious(t *testing.T) {
 	dir := t.TempDir()
 	a, b := pngImage(t, 8, 8), pngImage(t, 9, 9)
 	opts := Options{ImagePath: "x.png", OutDir: dir, Timeout: time.Second}
 	if err := run(context.Background(), opts, []provider.Provider{succeeding("a", "glTF a")}, &a, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(context.Background(), opts, []provider.Provider{succeeding("b", "glTF b")}, &b, nil); err != nil {
-		t.Fatal(err)
+	if err := run(context.Background(), opts, []provider.Provider{succeeding("b", "glTF b")}, &b, nil); err == nil {
+		t.Fatal("different image accepted")
 	}
-	if _, err := os.Stat(filepath.Join(dir, "a.glb")); !os.IsNotExist(err) {
-		t.Errorf("a.glb should be gone (stat err %v)", err)
-	}
-	if readFile(t, filepath.Join(dir, "input.png")) != string(b.Data) {
-		t.Error("input.png should hold image B")
-	}
-	if got := resultProviders(readRunFile(t, dir)); !reflect.DeepEqual(got, []string{"b"}) {
-		t.Errorf("providers = %v, want [b]", got)
+	if readFile(t, filepath.Join(dir, "input.png")) != string(a.Data) || readFile(t, filepath.Join(dir, "a.glb")) != "glTF a" {
+		t.Error("different image overwrote the previous run")
 	}
 }
 
@@ -515,8 +509,8 @@ func TestRunArgErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		tt.opts.OutDir = t.TempDir()
-		if err := Run(context.Background(), tt.opts); err == nil || err.Error() != tt.want {
-			t.Errorf("Run(%+v) = %v, want %q", tt.opts, err, tt.want)
+		if _, err := Prepare(tt.opts); err == nil || err.Error() != tt.want {
+			t.Errorf("Prepare(%+v) = %v, want %q", tt.opts, err, tt.want)
 		}
 	}
 }
@@ -643,13 +637,12 @@ func TestRunOptimizeKeepsSource(t *testing.T) {
 		t.Errorf("result = %+v", r)
 	}
 
-	// A different prompt clears the optimized model and its original.
-	if err := runWith(t, dir, "barrel", succeeding("b", "glTF b")); err != nil {
-		t.Fatal(err)
+	if err := runWith(t, dir, "barrel", succeeding("b", "glTF b")); err == nil {
+		t.Fatal("different prompt accepted")
 	}
 	for _, f := range []string{"a.glb", "a.source.glb"} {
-		if _, err := os.Stat(filepath.Join(dir, f)); !os.IsNotExist(err) {
-			t.Errorf("%s should be gone (stat err %v)", f, err)
+		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+			t.Errorf("%s should survive: %v", f, err)
 		}
 	}
 }

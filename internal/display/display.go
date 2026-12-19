@@ -65,12 +65,12 @@ func ConceptDone(path string, sizeMB float64, elapsed time.Duration) {
 
 // ConceptReused reports that an earlier concept image for the same prompt is being sent again.
 func ConceptReused(path string) {
-	fmt.Fprintf(out, "  %s Reusing concept image %s (delete it to generate a new one)\n\n", labelStyle.Render("▸"), path)
+	fmt.Fprintf(out, "  %s Reusing concept image %s\n\n", labelStyle.Render("▸"), path)
 }
 
 // Estimate prints the summed list price (e.g. "$1.98") of the n models that publish one.
 func Estimate(usd string, n int) {
-	fmt.Fprintf(out, "  %s fal list price ≈ %s for %d model(s)\n", labelStyle.Render("▸"), usd, n)
+	fmt.Fprintf(out, "  %s Estimated price ≈ %s for %d priced model(s)\n", labelStyle.Render("▸"), usd, n)
 }
 
 // Started announces the providers that are about to run in parallel; fromImage notes they get the image.
@@ -109,11 +109,6 @@ func Heartbeat(elapsed time.Duration, parts []string) {
 	mu.Lock()
 	defer mu.Unlock()
 	fmt.Fprintln(out, dimStyle.Render(fmt.Sprintf("  … %s: %s", elapsed.Round(time.Second), strings.Join(parts, ", "))))
-}
-
-// Cleared reports models deleted because out-dir held results for a different prompt or image.
-func Cleared(n int, outDir string) {
-	fmt.Fprintf(out, "  %s Removed %d model(s) from a previous prompt or image in %s\n", labelStyle.Render("▸"), n, outDir)
 }
 
 // Summary prints how many providers produced a model and where they went.

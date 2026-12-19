@@ -24,13 +24,14 @@ import (
 
 // Options configures one create run.
 type Options struct {
-	Prompt    string
-	OutDir    string        // default "huragok-out" (set by the CLI)
-	Providers []string      // empty = every provider whose keys are set
-	Timeout   time.Duration // per provider; default 10m (set by the CLI)
-	Concept   bool          // generate a concept image from Prompt and send that image instead of the prompt
-	ImagePath string        // send this PNG/JPEG to every vendor instead of a prompt (--from)
-	Optimize  optimize.Options
+	Prompt     string
+	OutDir     string        // default "huragok-out" (set by the CLI)
+	Providers  []string      // empty = every provider whose keys are set
+	Timeout    time.Duration // per provider; default 10m (set by the CLI)
+	Concept    bool          // generate a concept image from Prompt and send that image instead of the prompt
+	ImagePath  string        // send this PNG/JPEG to every vendor instead of a prompt (--from)
+	Optimize   optimize.Options
+	MaxCostUSD *float64 // nil means uncapped; zero forbids paid calls
 	// OnStatus receives progress and the final "ok", "failed" or "cancelled" from each model's goroutine.
 	OnStatus func(model, status string)
 }
@@ -41,23 +42,14 @@ var ErrInterrupted = errors.New("interrupted")
 // heartbeatInterval is a var so tests can shorten it.
 var heartbeatInterval = 30 * time.Second
 
-// Run sends the prompt, a concept image made from it, or the --from image to every selected vendor in parallel
-// and writes <vendor>.glb plus run.json to opts.OutDir. Rerunning the same prompt and image into the same
-// directory merges into its run.json; a different prompt or image replaces it.
-func Run(ctx context.Context, opts Options) error {
-	p, err := Prepare(opts)
-	if err != nil {
-		return err
-	}
-	return p.Run(ctx)
-}
-
 // Prepared is a run whose inputs are read and models selected; nothing has been sent or written.
 type Prepared struct {
 	opts      Options
 	providers []provider.Provider
 	from      *provider.Image
 	concept   conceptGenerator
+	prev      *runFile
+	Report    Report
 }
 
 // Prepare validates opts, reads the --from image and selects models without contacting any vendor.
@@ -74,15 +66,6 @@ func Prepare(opts Options) (*Prepared, error) {
 		return nil, err
 	}
 
-	var concept conceptGenerator
-	if opts.Concept {
-		key := os.Getenv("HURAGOK_OPENAI_KEY")
-		if key == "" {
-			return nil, errors.New("--concept needs HURAGOK_OPENAI_KEY")
-		}
-		concept = provider.NewOpenAIImage(key)
-	}
-
 	var from *provider.Image
 	if opts.ImagePath != "" {
 		data, err := os.ReadFile(opts.ImagePath)
@@ -96,11 +79,26 @@ func Prepare(opts Options) (*Prepared, error) {
 		from = &img
 	}
 
-	providers, err := selectProviders(opts.Providers, from != nil || concept != nil)
+	p := &Prepared{opts: opts, from: from}
+	if err := p.checkInput(); err != nil {
+		return nil, err
+	}
+	if opts.Concept && p.from == nil {
+		key := os.Getenv("HURAGOK_OPENAI_KEY")
+		if key == "" {
+			return nil, errors.New("--concept needs HURAGOK_OPENAI_KEY")
+		}
+		p.concept = provider.NewOpenAIImage(key)
+	}
+	providers, err := selectProviders(opts.Providers, from != nil || opts.Concept)
 	if err != nil {
 		return nil, err
 	}
-	return &Prepared{opts: opts, providers: providers, from: from, concept: concept}, nil
+	p.providers = providers
+	if err := p.preflight(); err != nil {
+		return nil, err
+	}
+	return p, nil
 }
 
 // Models lists the selected models in run order.
@@ -118,24 +116,7 @@ func providerNames(ps []provider.Provider) []string {
 
 // Estimate returns the summed list price and the number of models that publish one.
 func (p *Prepared) Estimate() (usd float64, priced int) {
-	return estimate(p.providers, p.from != nil || p.concept != nil)
-}
-
-func estimate(providers []provider.Provider, image bool) (usd float64, priced int) {
-	for _, p := range providers {
-		if pr, ok := p.(provider.Pricer); ok {
-			if price := pr.ListPrice(image); price > 0 {
-				usd += price
-				priced++
-			}
-		}
-	}
-	return usd, priced
-}
-
-// Run generates with every selected model.
-func (p *Prepared) Run(ctx context.Context) error {
-	return run(ctx, p.opts, p.providers, p.from, p.concept)
+	return p.Report.EstimatedCostUSD, p.Report.PricedModels
 }
 
 // conceptGenerator makes the concept image for --concept; tests fake it.
@@ -170,7 +151,7 @@ var registry = append([]registryEntry{
 		return provider.Hunyuan{SecretID: env[0], SecretKey: env[1]}
 	}},
 	{name: "meshy", signup: meshySignup, envVars: []string{"HURAGOK_MESHY_KEY"}, price: "30 credits", build: func(env []string) provider.Provider { return provider.NewMeshy(env[0]) }},
-	{name: "tripo", signup: tripoSignup, envVars: []string{"HURAGOK_TRIPO_KEY"}, price: "$0.20 text, $0.30 image", build: func(env []string) provider.Provider { return provider.NewTripo(env[0]) }},
+	{name: "tripo", signup: tripoSignup, envVars: []string{"HURAGOK_TRIPO_KEY"}, price: provider.USD(provider.Tripo{}.ListPrice(false)) + " text, " + provider.USD(provider.Tripo{}.ListPrice(true)) + " image", build: func(env []string) provider.Provider { return provider.NewTripo(env[0]) }},
 	{name: "rodin", signup: rodinSignup, envVars: []string{"HURAGOK_RODIN_KEY"}, price: "0.5 credits", build: func(env []string) provider.Provider { return provider.NewRodin(env[0]) }},
 }, falEntries()...)
 
@@ -327,6 +308,7 @@ func indexOfProvider(name string) int {
 }
 
 type runFile struct {
+	Attempt
 	Prompt    string       `json:"prompt,omitempty"` // absent for --from runs
 	Image     *runImage    `json:"image,omitempty"`
 	CreatedAt string       `json:"created_at"` // RFC 3339 UTC, start of the first run for this prompt and image in this dir
@@ -357,31 +339,33 @@ func sha256Hex(data []byte) string {
 }
 
 type runOutcome struct {
-	Provider  string  `json:"provider"`
-	Model     string  `json:"model,omitempty"` // vendor model or fal endpoint, when huragok pins one
-	Status    string  `json:"status"`          // "ok" | "failed" | "cancelled"
-	File      string  `json:"file,omitempty"`  // "<name>.glb", relative to out-dir
-	Faces     int     `json:"faces,omitempty"` // triangles in File
-	Bytes     int     `json:"bytes,omitempty"` // size of File
-	Seconds   float64 `json:"seconds"`         // rounded to 0.1
-	Cost      string  `json:"cost,omitempty"`
-	TaskID    string  `json:"task_id,omitempty"`
-	Error     string  `json:"error,omitempty"`
-	LastError string  `json:"last_error,omitempty"` // a later failed attempt that kept this ok model
+	Provider         string  `json:"provider"`
+	Model            string  `json:"model,omitempty"` // vendor model or fal endpoint, when huragok pins one
+	Status           string  `json:"status"`          // "ok" | "failed" | "cancelled"
+	File             string  `json:"file,omitempty"`  // "<name>.glb", relative to out-dir
+	Faces            int     `json:"faces,omitempty"` // triangles in File
+	Bytes            int     `json:"bytes,omitempty"` // size of File
+	Seconds          float64 `json:"seconds"`         // rounded to 0.1
+	Cost             string  `json:"cost,omitempty"`
+	EstimatedCostUSD float64 `json:"estimated_cost_usd,omitempty"`
+	Category         string  `json:"category,omitempty"`
+	TaskID           string  `json:"task_id,omitempty"`
+	Error            string  `json:"error,omitempty"`
+	LastError        string  `json:"last_error,omitempty"` // a later failed attempt that kept this ok model
 
 	SourceFile  string `json:"source_file,omitempty"`  // the vendor's original GLB when --faces/--max-texture rewrote File
 	SourceFaces int    `json:"source_faces,omitempty"` // triangles in SourceFile
 }
 
-// run generates with every provider. from is the --from image and concept the --concept generator;
-// both nil means text-to-3D.
-func run(ctx context.Context, opts Options, providers []provider.Provider, from *provider.Image, concept conceptGenerator) error {
+// Run generates with every selected model. Report describes only this invocation,
+// even when run.json retains successful results from earlier attempts.
+func (p *Prepared) Run(ctx context.Context) error {
+	opts, providers, prev := p.opts, p.providers, p.prev
 	started := time.Now()
+	p.Report.Stage = "output"
 	if err := os.MkdirAll(opts.OutDir, 0755); err != nil {
 		return fmt.Errorf("creating output directory: %w", err)
 	}
-
-	prev := loadRunFile(opts.OutDir)
 	display.Header()
 	if opts.Prompt != "" {
 		display.Prompt(opts.Prompt)
@@ -389,29 +373,32 @@ func run(ctx context.Context, opts Options, providers []provider.Provider, from 
 		display.ImageFile(opts.ImagePath)
 	}
 
-	img, ri, reused, err := resolveImage(ctx, opts, prev, from, concept)
-	if err != nil {
-		return err
-	}
-
-	if prev != nil && !(prev.Prompt == opts.Prompt && sameImage(prev.Image, ri)) {
-		n, err := removeModels(opts.OutDir, prev.Results)
+	img, ri := p.from, p.Report.Image
+	if p.concept != nil {
+		p.Report.Stage = "concept"
+		display.ConceptStarted(p.concept.Model())
+		start := time.Now()
+		image, err := p.concept.Generate(ctx, opts.Prompt)
+		p.Report.Concept.Seconds = time.Since(start).Seconds()
 		if err != nil {
+			p.Report.Concept.Status = "failed"
+			if ctx.Err() != nil {
+				p.Report.Concept.Status = "cancelled"
+				return ErrInterrupted
+			}
 			return err
 		}
-		if prev.Image != nil {
-			file := filepath.Base(prev.Image.File)
-			if err := os.Remove(filepath.Join(opts.OutDir, file)); err != nil && !os.IsNotExist(err) {
-				return fmt.Errorf("removing old image %s: %w", file, err)
-			}
-		}
-		prev = nil
-		if n > 0 {
-			display.Cleared(n, opts.OutDir)
-		}
+		p.Report.Concept.Status = "ok"
+		img = &image
+		ri = &runImage{File: "concept.png", Source: "concept", Model: p.concept.Model(), SHA256: sha256Hex(img.Data)}
+		p.Report.Image = ri
+		display.ConceptDone(filepath.Join(opts.OutDir, ri.File), float64(len(img.Data))/(1024*1024), time.Since(start))
+	} else if opts.Concept {
+		display.ConceptReused(filepath.Join(opts.OutDir, ri.File))
 	}
 
-	if ri != nil && !reused {
+	p.Report.Stage = "output"
+	if ri != nil && (p.concept != nil || !opts.Concept) {
 		if err := writeFileAtomic(filepath.Join(opts.OutDir, ri.File), img.Data); err != nil {
 			return fmt.Errorf("writing %s: %w", ri.File, err)
 		}
@@ -423,7 +410,7 @@ func run(ctx context.Context, opts Options, providers []provider.Provider, from 
 	}
 
 	names := providerNames(providers)
-	if usd, priced := estimate(providers, img != nil); priced > 0 {
+	if usd, priced := p.Estimate(); priced > 0 {
 		display.Estimate(provider.USD(usd), priced)
 	}
 	display.Started(names, img != nil)
@@ -487,6 +474,7 @@ func run(ctx context.Context, opts Options, providers []provider.Provider, from 
 	close(stop)
 	<-heartbeatDone
 
+	p.Report.Results = outcomes
 	ok := 0
 	for _, o := range outcomes {
 		if o.Status == "ok" {
@@ -495,6 +483,7 @@ func run(ctx context.Context, opts Options, providers []provider.Provider, from 
 	}
 
 	rf := runFile{
+		Attempt:   p.Report.Attempt,
 		Prompt:    opts.Prompt,
 		Image:     ri,
 		CreatedAt: started.UTC().Format(time.RFC3339),
@@ -525,6 +514,7 @@ func run(ctx context.Context, opts Options, providers []provider.Provider, from 
 	}
 	display.Summary(ok, len(providers), absOutDir)
 
+	p.Report.Stage = "models"
 	if ctx.Err() != nil {
 		return ErrInterrupted
 	}
@@ -532,93 +522,6 @@ func run(ctx context.Context, opts Options, providers []provider.Provider, from 
 		return fmt.Errorf("all %d providers failed", len(providers))
 	}
 	return nil
-}
-
-// resolveImage returns the image to send and its run.json entry: from as given, the previous concept image
-// when prev used the same prompt and its file is intact (reused), or a newly generated concept image.
-// Text runs get nils. A failed concept generation leaves out-dir untouched.
-func resolveImage(ctx context.Context, opts Options, prev *runFile, from *provider.Image, concept conceptGenerator) (*provider.Image, *runImage, bool, error) {
-	switch {
-	case from != nil:
-		return from, &runImage{File: "input" + from.Ext(), Source: "file", Path: opts.ImagePath, SHA256: sha256Hex(from.Data)}, false, nil
-	case concept == nil:
-		return nil, nil, false, nil
-	}
-
-	if prev != nil && prev.Prompt == opts.Prompt && prev.Image != nil && prev.Image.Source == "concept" {
-		path := filepath.Join(opts.OutDir, filepath.Base(prev.Image.File))
-		if data, err := os.ReadFile(path); err == nil && sha256Hex(data) == prev.Image.SHA256 {
-			if img, err := provider.LoadImage(data); err == nil {
-				ri := *prev.Image
-				display.ConceptReused(path)
-				return &img, &ri, true, nil
-			}
-		}
-	}
-
-	display.ConceptStarted(concept.Model())
-	start := time.Now()
-	img, err := concept.Generate(ctx, opts.Prompt)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, nil, false, ErrInterrupted
-		}
-		return nil, nil, false, err
-	}
-	ri := &runImage{File: "concept.png", Source: "concept", Model: concept.Model(), SHA256: sha256Hex(img.Data)}
-	display.ConceptDone(filepath.Join(opts.OutDir, ri.File), float64(len(img.Data))/(1024*1024), time.Since(start))
-	return &img, ri, false, nil
-}
-
-// loadRunFile reads dir/run.json; nil if it is missing or unreadable, in which case it gets overwritten.
-func loadRunFile(dir string) *runFile {
-	data, err := os.ReadFile(filepath.Join(dir, "run.json"))
-	if err != nil {
-		return nil
-	}
-	var rf runFile
-	if err := json.Unmarshal(data, &rf); err != nil {
-		return nil
-	}
-	return &rf
-}
-
-// removeModels deletes the GLBs that results list as ok, plus any vendor originals they list,
-// and returns how many models it removed.
-func removeModels(dir string, results []runOutcome) (int, error) {
-	removed := 0
-	for _, r := range results {
-		if r.SourceFile != "" {
-			if _, err := removeFile(dir, r.SourceFile); err != nil {
-				return removed, err
-			}
-		}
-		if r.Status != "ok" || r.File == "" {
-			continue
-		}
-		ok, err := removeFile(dir, r.File)
-		if err != nil {
-			return removed, err
-		}
-		if ok {
-			removed++
-		}
-	}
-	return removed, nil
-}
-
-// removeFile deletes dir/base(name); a missing file is not an error. Base keeps a crafted run.json
-// from deleting files outside dir.
-func removeFile(dir, name string) (bool, error) {
-	file := filepath.Base(name)
-	err := os.Remove(filepath.Join(dir, file))
-	if os.IsNotExist(err) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("removing old model %s: %w", file, err)
-	}
-	return true, nil
 }
 
 // mergeOutcomes folds this run's outcomes into the previous results for the same prompt.
@@ -660,6 +563,7 @@ func generateOne(ctx context.Context, opts Options, p provider.Provider, in prov
 	file := outputFile(name)
 	path := filepath.Join(opts.OutDir, file)
 	res, err := p.Generate(pctx, in, progress)
+	networkFailure := err != nil && provider.IsTransient(err)
 	data := res.GLB
 	sourceFile, sourceFaces := "", 0
 	if err == nil && opts.Optimize.Enabled() {
@@ -681,22 +585,25 @@ func generateOne(ctx context.Context, opts Options, p provider.Provider, in prov
 	elapsed := time.Since(start)
 	seconds := math.Round(elapsed.Seconds()*10) / 10
 
+	price := estimateUSD(p, in.Image != nil)
 	if err != nil {
-		status := "failed"
+		status, category := "failed", "stage"
 		switch {
 		case ctx.Err() != nil:
-			status, err = "cancelled", fmt.Errorf("%s: cancelled", name)
+			status, category, err = "cancelled", "cancelled", fmt.Errorf("%s: cancelled", name)
 		case pctx.Err() == context.DeadlineExceeded:
-			err = fmt.Errorf("%s: timed out after %s", name, opts.Timeout)
+			category, err = "network", fmt.Errorf("%s: timed out after %s", name, opts.Timeout)
+		case networkFailure:
+			category = "network"
 		}
 		display.ProviderFailed(name, err, elapsed, res.TaskID)
 		return runOutcome{Provider: name, Model: model, Status: status, Seconds: seconds, Cost: res.Cost, TaskID: res.TaskID,
-			Error: err.Error(), SourceFile: sourceFile, SourceFaces: sourceFaces}
+			Error: err.Error(), Category: category, EstimatedCostUSD: price, SourceFile: sourceFile, SourceFaces: sourceFaces}
 	}
 
 	display.ProviderDone(name, path, float64(len(data))/(1024*1024), elapsed, res.Cost)
 	return runOutcome{Provider: name, Model: model, Status: "ok", File: file, Faces: triangles(data), Bytes: len(data),
-		Seconds: seconds, Cost: res.Cost, TaskID: res.TaskID, SourceFile: sourceFile, SourceFaces: sourceFaces}
+		Seconds: seconds, Cost: res.Cost, EstimatedCostUSD: price, TaskID: res.TaskID, SourceFile: sourceFile, SourceFaces: sourceFaces}
 }
 
 // triangles counts data's triangles; 0 if it can't be parsed, which never fails the vendor.

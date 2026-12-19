@@ -20,7 +20,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const instructions = "huragok sends one prompt or image to many 3D generation models in parallel and writes a GLB per model. Call list_models to see which models have keys. generate_3d starts a paid run and returns a job_id at once; call get_run with that job_id and wait_seconds 50 until state is no longer running. Then call view_run to show the user every model side by side. optimize_glb makes a GLB game-ready."
+const instructions = "huragok sends one prompt or image to many 3D generation models in parallel and writes a GLB per model. Call list_models to see which models have keys. generate_3d starts a paid run and returns a job_id at once; use a separate out_dir for each input and set max_cost_usd to cap the estimated spend. Call get_run with that job_id and wait_seconds 50 until state is no longer running. Then call view_run to show the user every model side by side. optimize_glb reduces triangle counts and texture sizes."
 
 type preparedRun interface {
 	Models() []string
@@ -99,7 +99,7 @@ func (s *server) mcpServer() *mcp.Server {
 	}, s.getRun)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "optimize_glb",
-		Description: "Make an existing GLB game-ready with fewer triangles and/or smaller textures. Writes a separate file.",
+		Description: "Reduce triangle counts and/or texture sizes in an existing GLB. Writes a separate file.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(false)},
 	}, optimizeGLB)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -127,6 +127,7 @@ type generateInput struct {
 	Faces          int      `json:"faces,omitempty" jsonschema:"Simplify each model to at most this many triangles (needs gltfpack on PATH); the original is kept as <model>.source.glb"`
 	MaxTexture     int      `json:"max_texture,omitempty" jsonschema:"Shrink each texture to at most this many pixels per side, re-encoding opaque ones as JPEG"`
 	TimeoutMinutes int      `json:"timeout_minutes,omitempty" jsonschema:"Per-model time limit in minutes (default 10)"`
+	MaxCostUSD     *float64 `json:"max_cost_usd,omitempty" jsonschema:"Reject before submission if the estimated USD total exceeds this limit or a price is unknown (including a new concept image)"`
 }
 
 type generateOutput struct {
@@ -164,7 +165,7 @@ func (s *server) generate(ctx context.Context, _ *mcp.CallToolRequest, in genera
 	j := &job{outDir: dir, done: make(chan struct{}), status: make(map[string]string)}
 	opts := create.Options{
 		Prompt: in.Prompt, ImagePath: in.ImagePath, Concept: in.Concept, Providers: in.Providers,
-		OutDir: dir, Timeout: time.Duration(in.TimeoutMinutes) * time.Minute,
+		OutDir: dir, Timeout: time.Duration(in.TimeoutMinutes) * time.Minute, MaxCostUSD: in.MaxCostUSD,
 		Optimize: optimize.Options{Faces: in.Faces, MaxTexture: in.MaxTexture},
 		OnStatus: func(model, status string) {
 			j.mu.Lock()
@@ -203,7 +204,7 @@ func (s *server) generate(ctx context.Context, _ *mcp.CallToolRequest, in genera
 	j.state = "running"
 	s.jobs[j.id] = j
 	s.wg.Go(func() { j.execute(s.ctx, p) })
-	return nil, generateOutput{JobID: j.id, OutDir: dir, Models: j.models, EstimatedCostUSD: math.Round(usd*100) / 100, PricedModels: priced}, nil
+	return nil, generateOutput{JobID: j.id, OutDir: dir, Models: j.models, EstimatedCostUSD: usd, PricedModels: priced}, nil
 }
 
 func (j *job) execute(ctx context.Context, p preparedRun) {
@@ -226,7 +227,9 @@ func (j *job) execute(ctx context.Context, p preparedRun) {
 	}
 	if err != nil {
 		j.run = nil
-		j.err = "reading run.json: " + err.Error()
+		if j.err == "" && j.state != "cancelled" {
+			j.err = "reading run.json: " + err.Error()
+		}
 	}
 	close(j.done)
 }

@@ -9,7 +9,7 @@
   <code>huragok create --from concept.png --faces 60000 && huragok view</code>
 </p>
 
-huragok is a CLI that sends one text prompt or one image to many 3D generation models at once (Tencent Hunyuan3D, Meshy, Tripo, Rodin, Microsoft TRELLIS.2, ByteDance Seed3D and anything else on [fal.ai](https://fal.ai/explore/3d)), puts the results on one page so you can compare them, and turns the one you pick into a game-ready GLB. Vendors' own CLIs and MCP servers each talk to one vendor; huragok is the neutral one, built to be called by you or by an AI coding agent.
+huragok is a CLI for comparing 3D models from Tencent Hunyuan3D, Meshy, Tripo, Rodin, Microsoft TRELLIS.2, ByteDance Seed3D and other [fal.ai](https://fal.ai/explore/3d) endpoints. Send one prompt or image to several models at once, inspect the GLBs side by side, then reduce triangle counts and texture sizes locally.
 
 Named after the <a href="https://www.halopedia.org/Huragok">Huragok</a> (Engineers) from Halo — creatures that fabricate complex objects out of thin air.
 
@@ -35,7 +35,7 @@ That's the logo at the top of this page, run through `huragok create --from .git
 | `huragok create --from shot.png` | Sends your PNG or JPEG to every model's image-to-3D API instead |
 | `huragok create "<prompt>" --concept` | Generates one concept image from the prompt with OpenAI, then sends that image |
 | `huragok view [out-dir]` | Opens every model of a run side by side in the browser, cameras in sync |
-| `huragok optimize model.glb --faces 60000 --max-texture 2048` | Makes an existing GLB game-ready |
+| `huragok optimize model.glb --faces 60000 --max-texture 2048` | Simplifies an existing mesh and shrinks its textures |
 | `huragok models` | Lists every model, its price, and whether its keys are set |
 | `huragok mcp` | Runs a local MCP server over stdin/stdout for AI agents |
 
@@ -76,7 +76,7 @@ huragok create --from concept.png --out-dir crate
 huragok view crate
 ```
 
-All models run at the same time, usually finishing in 1-3 minutes. A line before they start shows the summed fal list price, e.g. `fal list price ≈ $1.98 for 5 model(s)`.
+All models run at the same time, usually finishing in 1-3 minutes. The estimate covers only models with known USD prices. Generation is paid; use `--providers` to choose models and `--max-cost` to limit the estimate.
 
 ## Use with an AI agent
 
@@ -134,7 +134,7 @@ Without `--providers`, huragok runs every direct vendor whose keys are set, plus
 ## Inputs
 
 - **A prompt**: `huragok create "sci-fi cargo crate, metal panels, glowing indicators, game prop"`. TRELLIS.2 and Seed3D only take images; use `--concept` to reach them from text.
-- **`--concept`** generates one concept image from the prompt with OpenAI `gpt-image-2.6-flare` (needs `HURAGOK_OPENAI_KEY`), saves it as `<out-dir>/concept.png`, and sends that image instead of the prompt. Rerunning the same prompt into the same directory reuses `concept.png` instead of paying for a new one; delete it to get a fresh image.
+- **`--concept`** generates one concept image from the prompt with OpenAI `gpt-image-2.6-flare` (needs `HURAGOK_OPENAI_KEY`), saves it as `<out-dir>/concept.png`, and sends that image instead of the prompt. Retry a failed model with the same prompt, `--concept`, `--out-dir` and `--providers <name>`. Huragok checks the saved image's hash and reuses it without calling OpenAI or requiring its key. If the image is missing or changed, restore it or use a fresh directory.
 - **`--from shot.png`** sends your own PNG or JPEG instead of a prompt (don't pass a prompt with it). The image is copied to `<out-dir>/input.png` (or `input.jpg`).
 
 Every model gets the identical image, so they compare fairly. For fal models the image is uploaded once per run to fal's CDN, where it has a public URL that expires after a day.
@@ -145,7 +145,7 @@ Every model gets the identical image, so they compare fairly. For fal models the
 
 The page is a static `index.html` that reads `run.json`, so a run directory can also be published as is on any static host. Opening it straight from disk doesn't work, because browsers block `file://` pages from loading the models.
 
-## Game-ready output: `--faces` and `--max-texture`
+## Mesh and texture optimization: `--faces` and `--max-texture`
 
 Generators return heavy meshes: Tripo's model of the logo had 1.46M triangles in 47 MB.
 
@@ -160,12 +160,31 @@ huragok optimize tripo.glb --faces 60000 --max-texture 2048   # an existing file
 
 On the logo model, `--faces 60000 --max-texture 2048` took 2 seconds and went from 47.3 MB to 3.6 MB.
 
+Check the result in your engine. Huragok doesn't normalize scale, build collision shapes, rig meshes or generate LOD chains.
+
+## Scripted runs and spending limits
+
+The following flags are on `main` after v0.3.1. Build from a clone with `go build ./cmd/huragok` to use them before the next release.
+
+```bash
+./huragok create "wooden crate" --providers fal-tripo,fal-rodin \
+  --out-dir runs/crate --max-cost 0.60 --json > result.json
+jq '.results[]? | {provider, status, file, estimated_cost_usd, task_id, error}' result.json
+```
+
+`--max-cost USD` (MCP: `generate_3d.max_cost_usd`) checks the entire parallel batch **before any API call**. An exact match passes. Zero rejects paid work. Any unknown USD price blocks a capped run: that includes a new OpenAI concept, direct Hunyuan, Meshy or Rodin, and custom `fal:` endpoints. Use `--from`, a saved concept or a text prompt with priced models. Prices are estimates for curated fal endpoints and direct Tripo, not a guarantee of the invoice or a daily budget.
+
+`create --json` writes one object to stdout; progress and diagnostics go to stderr. `status` is `complete` if at least one model succeeded, otherwise `failed`. Check `error.stage`, `error.category` and `error.message` on failure. `output` is the directory; `results` holds only this attempt's model statuses, timings (`seconds`), relative file names and errors. `elapsed_seconds` covers the whole command. Setup failures have no run ID or results.
+
+Both the JSON response and `run.json` carry the latest `run_id`, `estimated_cost_usd` (known subtotal), `priced_models`, any `unpriced` stages, and `concept` status and seconds when applicable. An individual model's `estimated_cost_usd` is its expected price, even on a failed attempt. Check `task_id` and the vendor account before retrying.
+
 ## Output, reruns and errors
 
-- `--out-dir <dir>` changes where files go (default `huragok-out`). Rerunning the same prompt and image into the same directory merges into its `run.json`: models that succeed replace their earlier result, and a model that fails keeps its earlier one and records the failure as `last_error`. A different prompt or image first deletes the models and image the old `run.json` lists.
+- Use one `--out-dir <dir>` per asset (default `huragok-out`). Rerunning the same input there merges into `run.json`: successful models replace their earlier result, and failed models keep their earlier success with a `last_error`. On `main`, a different prompt or image is rejected before billing. **v0.3.1 deletes the previous models on an input change**, so always choose a fresh directory for a new input.
+- To find saved comparisons under `runs/`, run `find runs -name run.json`. Inspect one with `jq . runs/crate/run.json` or `huragok view runs/crate`.
 - `run.json` has the `prompt` (absent for `--from`), the `image` (`file`, `source` `concept` or `file`, `model` or `path`, `sha256`), and per model `provider`, `model`, `status`, `file`, `faces`, `bytes`, `seconds`, `cost`, `task_id`, `error`, `last_error`, `source_file` and `source_faces`. fal costs are list prices, shown as `~$0.30`.
 - `--timeout 15m` changes the per-model time limit (default `10m`).
-- If at least one model produces a GLB, huragok exits 0; the failures are listed with the vendor's task ID when the job was submitted. It exits 1 only when every model in the run fails or the setup is wrong. Ctrl-C cancels the running models, still writes `run.json` (status `cancelled`) and exits 130; a second Ctrl-C quits immediately.
+- `create` exit codes on `main`: `0` success (including partial), `1` stage, output or mixed failure, `2` configuration, invalid input or budget refusal, `3` network failure, rate limit, timeout or server error across all selected models or during concept generation, `130` interrupted. Ctrl-C cancels running models and saves their statuses; a second Ctrl-C quits immediately.
 - A status line every 30 seconds shows each unfinished model's progress. Rate limits, server errors and network failures while uploading, polling or downloading are retried; job submission is never retried, so a job is never paid for twice.
 
 ### Prompt limits and moderation
@@ -197,7 +216,7 @@ huragok create "sci-fi sidearm, compact futuristic handgun prop, matte gray with
 **Step 2 — talk while the models generate (~1-3 min).** Explain what's happening:
 - "huragok just made one concept image and sent it to every 3D model at once: TRELLIS, Seed3D, Tripo, Rodin, Hunyuan3D"
 - "Every model gets the identical image, so this is a fair comparison on my own input, not a benchmark someone else ran"
-- "Each result gets simplified to 60k triangles, so it's ready for a game engine"
+- "We set a 60k triangle target. Check silhouette, textures and scale before using the mesh in a game."
 - "It's built to be called by AI coding agents — Claude Code invokes it as a skill to generate game assets on the fly"
 
 **Step 3 — models land.** Each model prints a line as it finishes, with its time and cost.
@@ -229,6 +248,6 @@ huragok create "sci-fi sidearm, compact futuristic handgun prop, matte gray with
 
 ---
 
-## Where it's headed
+## Scope and non-goals
 
-The longer-term design (prompt refinement, a review UI, run management, headless agent mode) is in [docs/vision.md](docs/vision.md), and the architecture is in [PLAN.md](PLAN.md). None of that is built yet.
+Huragok compares models for one input at a time. Each output directory is portable. There is no global run database, cross-project dashboard, background daemon or interactive approval pipeline. The [early design](docs/vision.md) and [implementation plan](PLAN.md) are historical notes, not a CLI reference.

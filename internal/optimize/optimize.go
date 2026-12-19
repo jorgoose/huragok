@@ -1,4 +1,4 @@
-// Package optimize makes GLBs game-ready: fewer triangles via gltfpack, smaller textures via package glb.
+// Package optimize reduces GLB triangle counts via gltfpack and texture sizes via package glb.
 package optimize
 
 import (

@@ -66,12 +66,8 @@ func (e *httpStatusError) Error() string {
 	return fmt.Sprintf("HTTP %d: %s", e.Code, e.Body)
 }
 
-// isTransient reports whether err is worth retrying: rate limits, server errors and network failures.
-// It is false once ctx has ended, since a client timeout can look like a context deadline.
-func isTransient(ctx context.Context, err error) bool {
-	if ctx.Err() != nil {
-		return false
-	}
+// IsTransient identifies network failures, rate limits and server errors even after retries end.
+func IsTransient(err error) bool {
 	var statusErr *httpStatusError
 	if errors.As(err, &statusErr) {
 		return statusErr.Code == http.StatusTooManyRequests || statusErr.Code >= 500
@@ -99,7 +95,7 @@ func poll(ctx context.Context, check func() (done bool, err error)) error {
 		case <-ticker.C:
 			done, err := check()
 			if err != nil {
-				if !isTransient(ctx, err) {
+				if ctx.Err() != nil || !IsTransient(err) {
 					return err
 				}
 				if failures++; failures >= maxPollErrors {
@@ -119,7 +115,7 @@ func poll(ctx context.Context, check func() (done bool, err error)) error {
 func retry(ctx context.Context, attempts int, fn func() error) error {
 	for i := 1; ; i++ {
 		err := fn()
-		if err == nil || i >= attempts || !isTransient(ctx, err) {
+		if err == nil || i >= attempts || ctx.Err() != nil || !IsTransient(err) {
 			return err
 		}
 		select {

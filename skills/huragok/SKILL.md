@@ -6,7 +6,7 @@ license: MIT
 
 # huragok — 3D Asset Generation
 
-Generate 3D models (.glb) from text descriptions or images with many 3D models at once, compare them, and make the chosen one game-ready, using the huragok CLI.
+Generate and compare GLBs from one prompt or image, then reduce triangle counts and texture sizes locally. Check scale and appearance in the target engine before calling an asset ready.
 
 ## When to use
 
@@ -14,7 +14,7 @@ Use this skill when the user asks to:
 - Create, generate, or make a 3D model or game asset
 - Replace or regenerate an existing 3D model
 - Turn a description or an image (concept art, a screenshot, a sketch) into a .glb file
-- Make an existing .glb lighter or game-ready (fewer triangles, smaller textures)
+- Make an existing .glb lighter (fewer triangles, smaller textures)
 
 ## Prerequisites
 
@@ -44,8 +44,8 @@ One prompt goes to every selected model's text-to-3D API in parallel; with `--co
 - `--providers`: comma-separated models (names from `huragok models`, or `fal:<endpoint>`). Default: every direct vendor with keys, plus the default fal lineup (about $1.98 per image, $0.98 per prompt) when `HURAGOK_FAL_KEY` is set, skipping fal models of vendors reached directly. To save money, pick one or two models.
 - `--concept`: generate one concept image from the prompt with OpenAI, save it as `concept.png`, and send it instead of the prompt. Use it to reach image-only models (`fal-trellis2`, `fal-seed3d`) from a description. Rerunning the same prompt into the same `--out-dir` reuses `concept.png`.
 - `--from`: send the user's PNG or JPEG instead of a prompt; don't pass a prompt with it, and don't combine it with `--concept`. Saved as `input.png`/`input.jpg`.
-- `--faces N` / `--max-texture N`: make each model game-ready (fewer triangles, smaller textures). For game props use `--faces 60000 --max-texture 2048`; for mobile or web, `--faces 20000 --max-texture 1024`. The vendor's original is kept as `<model>.source.glb`.
-- `--out-dir`: where the files go (default `huragok-out`). Use one directory per asset. Rerunning the same prompt and image there merges: models that succeed replace their result, models that fail keep their earlier one. A different prompt or image deletes the old models first.
+- `--faces N` / `--max-texture N`: reduce triangles and texture sizes. For game props try `--faces 60000 --max-texture 2048`; for mobile or web, `--faces 20000 --max-texture 1024`. The vendor's original is kept as `<model>.source.glb`.
+- `--out-dir`: use a fresh directory per asset. Older releases can delete previous models when the input changes. With the same input, successful models replace their result, while failures keep any earlier success.
 - `--timeout`: per-model time limit (default `10m`).
 
 ## Writing prompts
@@ -73,7 +73,13 @@ In `--out-dir`:
 
 ## Error handling
 
-huragok exits 0 if at least one model in this run produced a GLB, 1 if every model failed or the setup is wrong, and 130 if interrupted. Always read `run.json` to see which models failed and why. Transient errors (rate limits, 5xx, network) are retried automatically; paid submissions never are.
+Check `huragok create --help` first. When `--json` and `--max-cost` are available, use them for approved, priced runs. For example, with a $0.20 budget and approval for fal-tripo:
+```bash
+huragok create "wooden crate" --providers fal-tripo --out-dir runs/crate --max-cost 0.20 --json
+```
+Parse the single stdout object, including on failure. Check `status`, `error.category`, `error.stage`, `error.message`, `estimated_cost_usd`, `unpriced` and each `results[]` entry's `status`, `file`, `task_id` and `error`. Paths are relative to `output`. `run.json` merges previous successes and can differ from this attempt. A cap rejects any unpriced stage, including generating a new concept. Don't remove a budget to make a request pass. On older versions without a cap, stop if the user specified a spending limit.
+
+Exit 0 includes partial success. On 1 (stage or mixed failure), inspect errors; on 2 (configuration or budget), correct the inputs or stop; on 3 (network, timeout, 5xx or rate limit), check vendor job status before offering a retry; on 130 (interrupted), stop. Older versions use 1 for all non-interrupt failures. Never automatically resubmit paid work.
 
 - **One model failed** → use the models that succeeded, or rerun just that one with `--providers <name>` and the same `--out-dir`
 - **`needs an image; use --from or --concept`** → that model is image-only; add `--concept` or pick another model

@@ -196,6 +196,21 @@ func TestNoProviderKeys(t *testing.T) {
 	}
 }
 
+func TestCapRejectsBeforeJob(t *testing.T) {
+	t.Setenv("HURAGOK_FAL_KEY", "test")
+	s := newServer(t.Context(), prepareRun)
+	cs := connect(t, s)
+	limit := 0.0
+	in := generateInput{Prompt: "crate", Providers: []string{"fal-tripo"}, OutDir: t.TempDir(), MaxCostUSD: &limit}
+	wantError(t, cs, "generate_3d", in, "estimated cost $0.20 exceeds")
+	limit = 10
+	in.Providers = append(in.Providers, "fal:custom")
+	wantError(t, cs, "generate_3d", in, "--max-cost cannot cover unknown USD prices: fal:custom")
+	if len(s.jobs) != 0 {
+		t.Fatal("rejected run registered a job")
+	}
+}
+
 func TestViewRun(t *testing.T) {
 	dir := t.TempDir()
 	cs := connect(t, newServer(t.Context(), prepareRun))

@@ -51,7 +51,7 @@ func (m FalModel) Price(image bool) float64 {
 	return m.TextPrice
 }
 
-// FalModels returns the curated fal models. List prices are from each model's fal page on 2026-12-18.
+// FalModels returns the curated fal models. Prices: https://fal.ai/models/<endpoint> on 2026-12-18.
 func FalModels() []FalModel {
 	return []FalModel{
 		{Name: "fal-trellis2", Default: true, ImageEndpoint: "fal-ai/trellis-2", ImageField: "image_url",

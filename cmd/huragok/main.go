@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jorgoose/huragok/internal/create"
+	"github.com/jorgoose/huragok/internal/display"
 	"github.com/jorgoose/huragok/internal/mcpserver"
 	"github.com/jorgoose/huragok/internal/optimize"
 	"github.com/jorgoose/huragok/internal/view"
@@ -19,15 +21,6 @@ import (
 )
 
 func main() {
-	root := &cobra.Command{
-		Use:   "huragok",
-		Short: "AI-powered 3D asset generation",
-		Long:  "huragok sends one prompt or image to many 3D generation models at once and gives you game-ready GLBs to compare.",
-		// main prints the error once; cobra would print it again.
-		SilenceErrors: true,
-	}
-	root.AddCommand(createCommand(), viewCommand(), modelsCommand(), optimizeCommand(), mcpCommand())
-
 	// The first Ctrl-C cancels in-flight work so run.json still gets written; stop() then
 	// restores default handling so a second Ctrl-C kills the process immediately.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -36,13 +29,81 @@ func main() {
 		stop()
 	}()
 
-	if err := root.ExecuteContext(ctx); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		if errors.Is(err, create.ErrInterrupted) {
-			os.Exit(130)
-		}
-		os.Exit(1)
+	os.Exit(execute(ctx, os.Args[1:]))
+}
+
+type createResult struct {
+	create.Report
+	Output         string       `json:"output"`
+	Status         string       `json:"status"`
+	ElapsedSeconds float64      `json:"elapsed_seconds"`
+	Error          *createError `json:"error,omitempty"`
+}
+
+type createError struct {
+	Stage    string `json:"stage"`
+	Category string `json:"category"`
+	Message  string `json:"message"`
+}
+
+func execute(ctx context.Context, args []string) int {
+	start := time.Now()
+	root := &cobra.Command{
+		Use:           "huragok",
+		Short:         "AI-powered 3D asset generation",
+		Long:          "huragok sends one prompt or image to many 3D generation models at once and gives you GLBs to compare.",
+		SilenceErrors: true,
 	}
+	var result createResult
+	generate := createCommand(&result)
+	root.AddCommand(generate, viewCommand(), modelsCommand(), optimizeCommand(), mcpCommand())
+	root.SetArgs(args)
+	cmd, err := root.ExecuteContextC(ctx)
+	code := 0
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = 1
+		if cmd == generate {
+			category := result.Category(err)
+			switch category {
+			case "config":
+				code = 2
+			case "network":
+				code = 3
+			case "cancelled":
+				code = 130
+			}
+			if result.Stage == "" {
+				result.Stage = "setup"
+			}
+			result.Status = "failed"
+			result.Error = &createError{result.Stage, category, err.Error()}
+		} else if !cmd.SilenceUsage {
+			code = 2
+		}
+	}
+	if cmd == generate && (err != nil || result.Status != "") {
+		jsonMode, _ := cmd.Flags().GetBool("json")
+		// Flag parsing can fail before Cobra reaches --json.
+		if err != nil && !cmd.Flags().Changed("json") {
+			for _, arg := range args {
+				if arg == "--" {
+					break
+				}
+				if arg == "--json" || arg == "--json=true" {
+					jsonMode = true
+				}
+			}
+		}
+		if jsonMode {
+			result.ElapsedSeconds = time.Since(start).Seconds()
+			if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
+		}
+	}
+	return code
 }
 
 func mcpCommand() *cobra.Command {
@@ -58,79 +119,52 @@ func mcpCommand() *cobra.Command {
 	}
 }
 
-func createCommand() *cobra.Command {
+func createCommand(result *createResult) *cobra.Command {
+	var opts create.Options
+	var jsonMode bool
+	var limit float64
 	cmd := &cobra.Command{
-		Use:   "create [prompt]",
-		Short: "Generate a 3D model from a text description or an image",
-		Args:  cobra.MaximumNArgs(1),
+		Use:          "create [prompt]",
+		SilenceUsage: true,
+		Short:        "Generate a 3D model from a text description or an image",
+		Args:         cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// Arguments and flags parsed fine, so a failure from here on is not a usage problem.
-			cmd.SilenceUsage = true
-			f := cmd.Flags()
-			providers, err := f.GetStringSlice("providers")
-			if err != nil {
-				return fmt.Errorf("reading --providers flag: %w", err)
+			if len(args) > 0 {
+				opts.Prompt = args[0]
 			}
-			outDir, err := f.GetString("out-dir")
-			if err != nil {
-				return fmt.Errorf("reading --out-dir flag: %w", err)
+			if cmd.Flags().Changed("max-cost") {
+				opts.MaxCostUSD = &limit
 			}
-			timeout, err := f.GetDuration("timeout")
-			if err != nil {
-				return fmt.Errorf("reading --timeout flag: %w", err)
+			if jsonMode {
+				display.SetOutput(os.Stderr)
+				defer display.SetOutput(os.Stdout)
 			}
-			concept, err := f.GetBool("concept")
-			if err != nil {
-				return fmt.Errorf("reading --concept flag: %w", err)
-			}
-			from, err := f.GetString("from")
-			if err != nil {
-				return fmt.Errorf("reading --from flag: %w", err)
-			}
-			opt, err := optimizeFlags(cmd)
+			opts.OutDir = result.Output
+			p, err := create.Prepare(opts)
 			if err != nil {
 				return err
 			}
-			prompt := ""
-			if len(args) > 0 {
-				prompt = args[0]
-			}
-			return create.Run(cmd.Context(), create.Options{
-				Prompt:    prompt,
-				OutDir:    outDir,
-				Providers: providers,
-				Timeout:   timeout,
-				Concept:   concept,
-				ImagePath: from,
-				Optimize:  opt,
-			})
+			err = p.Run(cmd.Context())
+			result.Report = p.Report
+			result.Status = "complete"
+			return err
 		},
 	}
 	f := cmd.Flags()
-	f.StringSlice("providers", nil, "comma-separated models to run (see `huragok models`), or fal:<endpoint>; default: every direct vendor with keys set, plus the default fal lineup when HURAGOK_FAL_KEY is set")
-	f.String("out-dir", "huragok-out", "directory for <model>.glb files, run.json and index.html")
-	f.Duration("timeout", 10*time.Minute, "per-model time limit")
-	f.Bool("concept", false, "generate a concept image from the prompt with OpenAI (needs HURAGOK_OPENAI_KEY) and send that image to every model")
-	f.String("from", "", "send this PNG or JPEG to every model instead of a prompt")
-	addOptimizeFlags(cmd)
+	f.StringSliceVar(&opts.Providers, "providers", nil, "comma-separated models to run (see `huragok models`), or fal:<endpoint>; default: every direct vendor with keys set, plus the default fal lineup when HURAGOK_FAL_KEY is set")
+	f.StringVar(&result.Output, "out-dir", "huragok-out", "directory for this input's <model>.glb files, run.json and index.html")
+	f.DurationVar(&opts.Timeout, "timeout", 10*time.Minute, "per-model time limit")
+	f.BoolVar(&opts.Concept, "concept", false, "generate or reuse a concept image from the prompt with OpenAI and send it to every model")
+	f.StringVar(&opts.ImagePath, "from", "", "send this PNG or JPEG to every model instead of a prompt")
+	f.BoolVar(&jsonMode, "json", false, "write one result object to stdout and progress to stderr")
+	f.Float64Var(&limit, "max-cost", 0, "reject before submission if the estimated USD total exceeds this limit or a price is unknown")
+	addOptimizeFlags(cmd, &opts.Optimize)
 	return cmd
 }
 
-func addOptimizeFlags(cmd *cobra.Command) {
-	cmd.Flags().Int("faces", 0, "simplify each model to at most this many triangles (needs gltfpack on PATH); the original is kept as <model>.source.glb")
-	cmd.Flags().Int("max-texture", 0, "shrink each texture to at most this many pixels per side, re-encoding opaque ones as JPEG")
-}
-
-func optimizeFlags(cmd *cobra.Command) (optimize.Options, error) {
-	faces, err := cmd.Flags().GetInt("faces")
-	if err != nil {
-		return optimize.Options{}, fmt.Errorf("reading --faces flag: %w", err)
-	}
-	maxTexture, err := cmd.Flags().GetInt("max-texture")
-	if err != nil {
-		return optimize.Options{}, fmt.Errorf("reading --max-texture flag: %w", err)
-	}
-	return optimize.Options{Faces: faces, MaxTexture: maxTexture}, nil
+func addOptimizeFlags(cmd *cobra.Command, opt *optimize.Options) {
+	cmd.Flags().IntVar(&opt.Faces, "faces", 0, "simplify each model to at most this many triangles (needs gltfpack on PATH); the original is kept as <model>.source.glb")
+	cmd.Flags().IntVar(&opt.MaxTexture, "max-texture", 0, "shrink each texture to at most this many pixels per side, re-encoding opaque ones as JPEG")
 }
 
 func viewCommand() *cobra.Command {
@@ -211,16 +245,13 @@ func modelsCommand() *cobra.Command {
 }
 
 func optimizeCommand() *cobra.Command {
+	var opt optimize.Options
 	cmd := &cobra.Command{
 		Use:   "optimize <in.glb>",
-		Short: "Make an existing GLB game-ready: fewer triangles, smaller textures",
+		Short: "Reduce triangle counts and texture sizes in an existing GLB",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
-			opt, err := optimizeFlags(cmd)
-			if err != nil {
-				return err
-			}
 			if !opt.Enabled() {
 				return errors.New("give --faces and/or --max-texture")
 			}
@@ -237,7 +268,7 @@ func optimizeCommand() *cobra.Command {
 			return nil
 		},
 	}
-	addOptimizeFlags(cmd)
+	addOptimizeFlags(cmd, &opt)
 	cmd.Flags().StringP("output", "o", "", "output file (default <in>.opt.glb)")
 	return cmd
 }

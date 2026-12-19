@@ -25,6 +25,14 @@ func (Tripo) Name() string { return "tripo" }
 
 func (Tripo) ModelID(bool) string { return tripoModel }
 
+// ListPrice is the observed USD price for v3.1 with default settings (https://platform.tripo3d.ai/).
+func (Tripo) ListPrice(image bool) float64 {
+	if image {
+		return 0.30
+	}
+	return 0.20
+}
+
 type tripoCreateResponse struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
