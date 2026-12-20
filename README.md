@@ -4,6 +4,8 @@
 
 <h1 align="center">huragok</h1>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-jorgoose-huragok-94340ee9/badge.svg)](https://www.tensorblock.co/mcp/servers/github-jorgoose-huragok-94340ee9)
+
 <p align="center">
   One prompt or image, every 3D model, side by side.<br><br>
   <code>huragok create --from concept.png --faces 60000 && huragok view</code>
