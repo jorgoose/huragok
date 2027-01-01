@@ -6,7 +6,7 @@ require (
 	github.com/charmbracelet/lipgloss v1.1.1
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/spf13/cobra v1.10.2
-	github.com/tencentcloud/tencentcloud-sdk-go-intl-en v3.0.1550+incompatible
+	github.com/tencentcloud/tencentcloud-sdk-go-intl-en v3.0.1554+incompatible
 	golang.org/x/image v0.49.0
 )
 
